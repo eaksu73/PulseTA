@@ -3,6 +3,7 @@ import { Check, Layers, Plus, Search, Settings2, Trash2, X } from 'lucide-react'
 import type { ActiveIndicator, IndicatorCategory, IndicatorDef } from '../types/market';
 import { INDICATOR_MAP, INDICATOR_REGISTRY } from '../ta/registry';
 import { getIndicatorEducation } from '../ta/education';
+import { useViewport } from '../hooks/useViewport';
 import { InfoTooltip } from './InfoTooltip';
 
 interface IndicatorsModalProps {
@@ -32,8 +33,10 @@ export function IndicatorsModal({
   onConfigure,
   onApplyPreset,
 }: IndicatorsModalProps) {
+  const { isMobile, isTouch } = useViewport();
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState<'all' | IndicatorCategory>('all');
+  const [mobileSection, setMobileSection] = useState<'catalog' | 'active'>('catalog');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -57,13 +60,13 @@ export function IndicatorsModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full max-w-[780px] max-h-[84vh] rounded-2xl bg-surface border border-border-strong shadow-2xl flex flex-col overflow-hidden"
+        className="w-full h-[100dvh] sm:h-auto sm:max-w-[780px] sm:max-h-[84vh] rounded-none sm:rounded-2xl bg-surface border-0 sm:border border-border-strong shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-accent" />
             <h2 className="text-sm font-semibold text-fg">Technical Indicators</h2>
@@ -72,43 +75,71 @@ export function IndicatorsModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-surface-hover text-fg-muted hover:text-fg"
+            className="p-1.5 rounded-lg hover:bg-surface-hover text-fg-muted hover:text-fg"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Mobile Segmented Tabs: Catalog / Active */}
+        <div className="grid grid-cols-2 gap-1 p-2 border-b border-border bg-surface-2/40 md:hidden shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileSection('catalog')}
+            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+              mobileSection === 'catalog'
+                ? 'bg-accent text-white shadow-xs'
+                : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+            }`}
+          >
+            Catalog ({INDICATOR_REGISTRY.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSection('active')}
+            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+              mobileSection === 'active'
+                ? 'bg-accent text-white shadow-xs'
+                : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+            }`}
+          >
+            Active ({active.length})
+          </button>
+        </div>
+
         {/* Search + Quick Presets */}
-        <div className="px-4 py-2.5 border-b border-border flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className={`px-4 py-2.5 border-b border-border flex-col sm:flex-row sm:items-center gap-2.5 shrink-0 ${
+          isMobile && mobileSection === 'active' ? 'hidden' : 'flex'
+        }`}>
           <div className="relative flex-1">
             <Search className="w-3.5 h-3.5 text-fg-subtle absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
-              autoFocus
+              autoFocus={!isTouch}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search SMA, RSI, MACD, Ichimoku, Supertrend, Volume Profile…"
-              className="w-full h-8 pl-8 pr-3 rounded-lg bg-surface-2 border border-border text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent"
+              className="w-full h-10 sm:h-8 pl-8 pr-3 rounded-lg bg-surface-2 border border-border text-base sm:text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent"
             />
           </div>
-          <div className="flex items-center gap-1 shrink-0 text-[11px]">
+          <div className="flex items-center gap-1.5 sm:gap-1 shrink-0 text-[11px] overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => onApplyPreset('trend')}
-              className="px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors"
+              className="h-8 sm:h-auto px-2.5 sm:px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors shrink-0"
             >
               Trend Pack
             </button>
             <button
               type="button"
               onClick={() => onApplyPreset('momentum')}
-              className="px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors"
+              className="h-8 sm:h-auto px-2.5 sm:px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors shrink-0"
             >
               Momentum
             </button>
             <button
               type="button"
               onClick={() => onApplyPreset('volatility')}
-              className="px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors"
+              className="h-8 sm:h-auto px-2.5 sm:px-2 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-fg-muted transition-colors shrink-0"
             >
               Volatility
             </button>
@@ -118,14 +149,16 @@ export function IndicatorsModal({
         {/* Body */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           {/* Categories + List */}
-          <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-            <div className="flex items-center gap-1 px-4 py-2 border-b border-border overflow-x-auto">
+          <div className={`flex-1 flex-col min-w-0 overflow-hidden ${
+            isMobile && mobileSection === 'active' ? 'hidden' : 'flex'
+          }`}>
+            <div className="flex items-center gap-1 px-4 py-2 border-b border-border overflow-x-auto no-scrollbar shrink-0">
               {CATEGORIES.map((c) => (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => setCat(c.id)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors shrink-0 ${
+                  className={`h-8 sm:h-auto px-3 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors shrink-0 ${
                     cat === c.id
                       ? 'bg-accent text-white'
                       : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
@@ -151,7 +184,7 @@ export function IndicatorsModal({
                         onAdd(def);
                       }
                     }}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-surface-hover text-left transition-colors group cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+                    className="w-full min-h-[48px] sm:min-h-0 flex items-center justify-between gap-3 px-3 py-2.5 sm:py-2 rounded-lg hover:bg-surface-hover text-left transition-colors group cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -178,7 +211,7 @@ export function IndicatorsModal({
                           <Check className="w-2.5 h-2.5" /> {count}
                         </span>
                       )}
-                      <span className="w-6 h-6 rounded-md flex items-center justify-center bg-surface-2 group-hover:bg-accent group-hover:text-white text-fg-muted transition-colors">
+                      <span className="w-7 h-7 sm:w-6 sm:h-6 rounded-md flex items-center justify-center bg-surface-2 group-hover:bg-accent group-hover:text-white text-fg-muted transition-colors">
                         <Plus className="w-3.5 h-3.5" />
                       </span>
                     </div>
@@ -192,8 +225,10 @@ export function IndicatorsModal({
           </div>
 
           {/* Right: Active Indicators */}
-          <div className="w-full md:w-[230px] shrink-0 border-t md:border-t-0 md:border-l border-border bg-surface-2/40 flex flex-col max-h-[180px] md:max-h-none">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border">
+          <div className={`w-full md:w-[230px] shrink-0 border-t-0 md:border-l border-border bg-surface-2/40 flex-col flex-1 md:flex-none min-h-0 ${
+            isMobile && mobileSection !== 'active' ? 'hidden' : 'flex'
+          }`}>
+            <div className="flex items-center justify-between px-3 py-2.5 md:py-2 border-b border-border shrink-0">
               <span className="text-[11px] font-semibold text-fg-muted uppercase tracking-wider">
                 Active ({active.length})
               </span>
@@ -201,16 +236,16 @@ export function IndicatorsModal({
                 <button
                   type="button"
                   onClick={() => onApplyPreset('clear')}
-                  className="text-[10px] text-fg-subtle hover:text-bear transition-colors"
+                  className="text-xs md:text-[10px] text-fg-subtle hover:text-bear transition-colors"
                 >
                   Clear all
                 </button>
               )}
             </div>
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            <div className="flex-1 overflow-y-auto p-2 space-y-1.5 md:space-y-1">
               {active.length === 0 ? (
                 <div className="text-[11px] text-fg-subtle text-center py-6 px-2">
-                  Click any indicator on the left to add it to your chart.
+                  Tap any indicator in the catalog to add it to your chart.
                 </div>
               ) : (
                 active.map((a) => {
@@ -220,7 +255,7 @@ export function IndicatorsModal({
                   return (
                     <div
                       key={a.uid}
-                      className="group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border text-xs"
+                      className="group min-h-[48px] sm:min-h-0 flex items-center justify-between gap-1.5 px-3 sm:px-2 py-2 sm:py-1.5 rounded-lg bg-surface border border-border text-xs"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: a.color }} />
@@ -234,22 +269,22 @@ export function IndicatorsModal({
                         </InfoTooltip>
                         {summary && <span className="text-[10px] font-mono text-fg-subtle truncate">({summary})</span>}
                       </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="flex items-center gap-1 sm:gap-0.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => onConfigure(a.uid)}
-                          className="p-1 rounded hover:bg-surface-hover text-fg-subtle hover:text-fg"
+                          className="p-2 sm:p-1 rounded hover:bg-surface-hover text-fg-subtle hover:text-fg"
                           title="Parameters"
                         >
-                          <Settings2 className="w-3 h-3" />
+                          <Settings2 className="w-4 h-4 sm:w-3 sm:h-3" />
                         </button>
                         <button
                           type="button"
                           onClick={() => onRemove(a.uid)}
-                          className="p-1 rounded hover:bg-surface-hover text-fg-subtle hover:text-bear"
+                          className="p-2 sm:p-1 rounded hover:bg-surface-hover text-fg-subtle hover:text-bear"
                           title="Remove"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-4 h-4 sm:w-3 sm:h-3" />
                         </button>
                       </div>
                     </div>

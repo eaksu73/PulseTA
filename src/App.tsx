@@ -41,6 +41,8 @@ import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
 import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
+import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
+import { useViewport } from './hooks/useViewport';
 
 const DEFAULT_INTERVAL: Record<string, string> = {
   '1d': '5m',
@@ -82,6 +84,8 @@ function writeStorage(key: string, value: unknown): void {
 }
 
 export function App() {
+  const { isCompact, isMobile, isTablet, isDesktop, isTouch } = useViewport();
+
   const [symbol, setSymbol] = useState<string>('^IXIC');
   const [range, setRange] = useState<string>('1y');
   const [interval, setIntervalState] = useState<string>('1d');
@@ -105,9 +109,13 @@ export function App() {
   const [editingUid, setEditingUid] = useState<string | null>(null);
 
   const [showPatterns, setShowPatterns] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(() => readStorage('pulseta:drawerOpen', true));
+  const [desktopDrawerOpen, setDesktopDrawerOpen] = useState<boolean>(() => readStorage('pulseta:drawerOpen', true));
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState<boolean>(false);
+  const [mobileTab, setMobileTab] = useState<MobileTabId>('chart');
+  const [drawToolsOpen, setDrawToolsOpen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<AnalysisTabId>('summary');
   const [focusTime, setFocusTime] = useState<number | null>(null);
+  const [focusSeq, setFocusSeq] = useState<number>(0);
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
   const [timeSelection, setTimeSelection] = useState<TimeRangeSelection | null>(null);
 
@@ -375,8 +383,8 @@ export function App() {
   }, [drawingsBySymbol]);
 
   useEffect(() => {
-    writeStorage('pulseta:drawerOpen', drawerOpen);
-  }, [drawerOpen]);
+    writeStorage('pulseta:drawerOpen', desktopDrawerOpen);
+  }, [desktopDrawerOpen]);
 
   const registerChart = useCallback(
     (
@@ -489,7 +497,10 @@ export function App() {
       setWatchlistQuotes([]);
       return;
     }
-    if (IS_SINGLE_FILE && drawerTab !== 'watchlist') {
+    const watchlistVisible = isMobile
+      ? mobileTab === 'watchlist'
+      : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'watchlist';
+    if (IS_SINGLE_FILE && !watchlistVisible) {
       return;
     }
     let cancelled = false;
@@ -503,7 +514,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(t);
     };
-  }, [watchlist, drawerTab]);
+  }, [watchlist, drawerTab, mobileTab, isMobile, isDesktop, desktopDrawerOpen, tabletDrawerOpen]);
 
   const bars = payload?.bars || [];
   const quote = payload?.quote || null;
@@ -710,8 +721,33 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeTool, rangeSelectMode, timeSelection]);
 
+  const drawerOpen = isDesktop ? desktopDrawerOpen : tabletDrawerOpen;
+  const sourceLabel = payload
+    ? `${payload.source}${payload.cached ? ' (cached)' : ' · Live'}`
+    : undefined;
+  const isSampleSource = Boolean(payload?.source.includes('Sample'));
+
+  const handleToggleDrawer = () => {
+    if (isDesktop) setDesktopDrawerOpen((v) => !v);
+    else setTabletDrawerOpen((v) => !v);
+  };
+
+  const handleFocusPattern = (t: number) => {
+    setShowPatterns(true);
+    setFocusTime(t);
+    setFocusSeq((n) => n + 1);
+    if (isMobile) setMobileTab('chart');
+    if (isTablet) setTabletDrawerOpen(false);
+  };
+
+  const handleSelectWatchSymbol = (s: string) => {
+    setSymbol(s);
+    if (isMobile) setMobileTab('chart');
+    if (isTablet) setTabletDrawerOpen(false);
+  };
+
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-bg text-fg">
+    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-bg text-fg">
       <TopBar
         quote={quote}
         symbol={symbol}
@@ -719,9 +755,14 @@ export function App() {
         theme={theme}
         drawerOpen={drawerOpen}
         isWatched={watchlist.includes(symbol)}
+        isMobile={isMobile}
+        isTouch={isTouch}
+        sourceLabel={sourceLabel}
+        isSampleSource={isSampleSource}
+        loadingHistory={loadingHistory}
         onSelectSymbol={(s) => setSymbol(s)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onToggleDrawer={() => setDrawerOpen((v) => !v)}
+        onToggleDrawer={handleToggleDrawer}
         onToggleWatch={toggleWatch}
         onRefresh={() => {
           loadChart(symbol, range, interval, true);
@@ -737,6 +778,10 @@ export function App() {
         showPatterns={showPatterns}
         rangeSelectMode={rangeSelectMode}
         compareSymbol={compareSymbol}
+        isMobile={isMobile}
+        isDesktop={isDesktop}
+        drawToolsOpen={drawToolsOpen}
+        activeTool={activeTool}
         onChangeRange={handleChangeRange}
         onChangeInterval={(iv) => setIntervalState(iv)}
         onChangeChartType={setChartType}
@@ -745,6 +790,11 @@ export function App() {
         onToggleRangeSelect={() => {
           setActiveTool('cursor');
           setRangeSelectMode((v) => !v);
+          if (isMobile) setMobileTab('chart');
+        }}
+        onToggleDrawTools={() => {
+          setDrawToolsOpen((v) => !v);
+          if (isMobile) setMobileTab('chart');
         }}
         onSetCompare={(s) => setCompareSymbol(s)}
         onExportCsv={() => bars.length && exportBarsToCsv(symbol, range, interval, bars)}
@@ -752,22 +802,29 @@ export function App() {
       />
 
       {/* Main Workspace */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <DrawingRail
-          activeTool={activeTool}
-          magnet={magnet}
-          drawingCount={currentDrawings.length}
-          onSelectTool={(t) => {
-            setRangeSelectMode(false);
-            setActiveTool(t);
-          }}
-          onToggleMagnet={() => setMagnet((m) => !m)}
-          onUndo={handleUndoDrawing}
-          onClearAll={handleClearDrawings}
-        />
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+        {(isDesktop || (isTablet && drawToolsOpen)) && (
+          <DrawingRail
+            orientation="vertical"
+            activeTool={activeTool}
+            magnet={magnet}
+            drawingCount={currentDrawings.length}
+            onSelectTool={(t) => {
+              setRangeSelectMode(false);
+              setActiveTool(t);
+            }}
+            onToggleMagnet={() => setMagnet((m) => !m)}
+            onUndo={handleUndoDrawing}
+            onClearAll={handleClearDrawings}
+          />
+        )}
 
-        {/* Charts Column */}
-        <main className="flex-1 min-w-0 flex flex-col overflow-hidden relative">
+        {/* Charts Column (kept mounted across mobile tabs via CSS hidden to preserve pan/zoom) */}
+        <main
+          className={`flex-1 min-w-0 flex-col relative overflow-y-auto md:overflow-hidden ${
+            isMobile && mobileTab !== 'chart' ? 'hidden' : 'flex'
+          }`}
+        >
           <PeriodPerformanceBar
             performance={fullPeriodPerf}
             hasSelection={Boolean(timeSelection)}
@@ -776,10 +833,17 @@ export function App() {
             intraday={payload?.isIntraday ?? false}
             loading={loading}
             rangeSelectMode={rangeSelectMode}
+            isMobile={isMobile}
+            isTouch={isTouch}
             onClearSelection={() => setTimeSelection(null)}
             onOpenStats={() => {
-              setDrawerOpen(true);
-              setDrawerTab('stats');
+              if (isMobile) {
+                setMobileTab('stats');
+              } else {
+                if (isDesktop) setDesktopDrawerOpen(true);
+                else setTabletDrawerOpen(true);
+                setDrawerTab('stats');
+              }
             }}
           />
           {/* Error Banner */}
@@ -832,6 +896,7 @@ export function App() {
                 patterns={patterns}
                 showPatterns={showPatterns}
                 focusTime={focusTime}
+                focusSeq={focusSeq}
                 volumeProfile={volumeProfile}
                 compare={compareSeries}
                 activeTool={activeTool}
@@ -839,6 +904,16 @@ export function App() {
                 timeSelection={timeSelection}
                 magnet={magnet}
                 drawings={currentDrawings}
+                isMobile={isMobile}
+                isCompact={isCompact}
+                isDesktop={isDesktop}
+                hasMultiplePanes={panes.length >= 2}
+                drawingCount={currentDrawings.length}
+                onUndoDrawing={handleUndoDrawing}
+                onCancelMode={() => {
+                  setActiveTool('cursor');
+                  setRangeSelectMode(false);
+                }}
                 onAddDrawing={handleAddDrawing}
                 onToolComplete={() => setActiveTool('cursor')}
                 onTimeSelectionChange={setTimeSelection}
@@ -871,6 +946,8 @@ export function App() {
                   }
                   showTimeAxis={idx === panes.length - 1}
                   intraday={payload?.isIntraday ?? false}
+                  isCompact={isCompact}
+                  isMobile={isMobile}
                   registerChart={registerChart}
                   onLogicalRangeChange={handleLogicalRangeChange}
                   onHoverTime={handleHoverTime}
@@ -893,35 +970,110 @@ export function App() {
           )}
         </main>
 
-        <AnalysisDrawer
-          open={drawerOpen}
-          activeTab={drawerTab}
-          onTabChange={setDrawerTab}
-          quote={quote}
-          bars={bars}
-          summary={summary}
-          summaryBasis={payload?.source.includes('Sample') ? 'Sample · Daily' : 'Daily · Stationary'}
-          patterns={patterns}
-          srLevels={srLevels}
-          stats={stats}
-          watchlistQuotes={watchlistQuotes}
-          activeSymbol={symbol}
-          onClose={() => setDrawerOpen(false)}
-          onFocusPattern={(t) => {
-            setShowPatterns(true);
-            setFocusTime(t);
-          }}
-          onSelectSymbol={(s) => setSymbol(s)}
-          onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
-        />
+        {isMobile && mobileTab !== 'chart' && (
+          <AnalysisDrawer
+            open={true}
+            mode="inline"
+            isTouch={isTouch}
+            activeTab={mobileTab}
+            onTabChange={(tab) => setMobileTab(tab)}
+            quote={quote}
+            bars={bars}
+            summary={summary}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            patterns={patterns}
+            srLevels={srLevels}
+            stats={stats}
+            watchlistQuotes={watchlistQuotes}
+            activeSymbol={symbol}
+            onClose={() => setMobileTab('chart')}
+            onFocusPattern={handleFocusPattern}
+            onSelectSymbol={handleSelectWatchSymbol}
+            onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+          />
+        )}
+
+        {isDesktop && (
+          <AnalysisDrawer
+            open={desktopDrawerOpen}
+            mode="docked"
+            isTouch={isTouch}
+            activeTab={drawerTab}
+            onTabChange={setDrawerTab}
+            quote={quote}
+            bars={bars}
+            summary={summary}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            patterns={patterns}
+            srLevels={srLevels}
+            stats={stats}
+            watchlistQuotes={watchlistQuotes}
+            activeSymbol={symbol}
+            onClose={() => setDesktopDrawerOpen(false)}
+            onFocusPattern={handleFocusPattern}
+            onSelectSymbol={handleSelectWatchSymbol}
+            onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+          />
+        )}
+
+        {isTablet && (
+          <AnalysisDrawer
+            open={tabletDrawerOpen}
+            mode="overlay"
+            isTouch={isTouch}
+            activeTab={drawerTab}
+            onTabChange={setDrawerTab}
+            quote={quote}
+            bars={bars}
+            summary={summary}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            patterns={patterns}
+            srLevels={srLevels}
+            stats={stats}
+            watchlistQuotes={watchlistQuotes}
+            activeSymbol={symbol}
+            onClose={() => setTabletDrawerOpen(false)}
+            onFocusPattern={handleFocusPattern}
+            onSelectSymbol={handleSelectWatchSymbol}
+            onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+          />
+        )}
       </div>
 
-      {/* Minimal Bottom Status Strip */}
-      <footer className="h-[24px] shrink-0 px-3 bg-surface border-t border-border flex items-center justify-between text-[10px] text-fg-subtle select-none">
+      {/* Collapsible Horizontal Drawing Strip on Phones */}
+      {isMobile && mobileTab === 'chart' && drawToolsOpen && (
+        <DrawingRail
+          orientation="horizontal"
+          activeTool={activeTool}
+          magnet={magnet}
+          drawingCount={currentDrawings.length}
+          onSelectTool={(t) => {
+            setRangeSelectMode(false);
+            setActiveTool(t);
+          }}
+          onToggleMagnet={() => setMagnet((m) => !m)}
+          onUndo={handleUndoDrawing}
+          onClearAll={handleClearDrawings}
+          onClose={() => {
+            setActiveTool('cursor');
+            setDrawToolsOpen(false);
+          }}
+        />
+      )}
+
+      {/* Mobile Bottom Navigation */}
+      <MobileBottomNav
+        activeTab={mobileTab}
+        onSelectTab={setMobileTab}
+        patternCount={patterns.length}
+      />
+
+      {/* Minimal Bottom Status Strip (Tablet & Desktop) */}
+      <footer className="hidden md:flex h-[24px] shrink-0 px-3 bg-surface border-t border-border items-center justify-between text-[10px] text-fg-subtle select-none">
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1.5">
-            <span className={`w-1.5 h-1.5 rounded-full ${payload?.source.includes('Sample') ? 'bg-warn' : 'bg-bull'}`} />
-            {payload ? `${payload.source}${payload.cached ? ' (cached)' : ' · Live'}` : 'Connecting…'}
+            <span className={`w-1.5 h-1.5 rounded-full ${isSampleSource ? 'bg-warn' : 'bg-bull'}`} />
+            {sourceLabel || 'Connecting…'}
           </span>
           {payload && <span>Updated {formatRelativeTime(payload.fetchedAt)}</span>}
           {bars.length > 0 && <span className="font-mono">{bars.length} bars</span>}
@@ -940,14 +1092,16 @@ export function App() {
             </span>
           )}
         </div>
-        <div className="hidden sm:flex items-center gap-3">
-          <span>
-            {INDICATOR_MAP.size} indicators ready
-          </span>
-          <span>
-            <kbd className="font-mono">/</kbd> search · Scroll to zoom · Drag to pan
-          </span>
-        </div>
+        {!isTouch && (
+          <div className="hidden sm:flex items-center gap-3">
+            <span>
+              {INDICATOR_MAP.size} indicators ready
+            </span>
+            <span>
+              <kbd className="font-mono">/</kbd> search · Scroll to zoom · Drag to pan
+            </span>
+          </div>
+        )}
       </footer>
 
       <IndicatorsModal

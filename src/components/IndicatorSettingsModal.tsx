@@ -38,12 +38,13 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[340px] rounded-2xl bg-surface border border-border-strong shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-[340px] rounded-t-2xl sm:rounded-2xl bg-surface border border-border-strong shadow-2xl overflow-hidden pb-safe"
       >
+        <div className="w-10 h-1 rounded-full bg-border-strong mx-auto mt-2.5 sm:hidden" />
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div>
             <div className="flex items-center gap-1.5">
@@ -52,7 +53,7 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
             </div>
             <p className="text-[11px] text-fg-subtle">Customize inputs and color</p>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-surface-hover text-fg-muted">
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-surface-hover text-fg-muted">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -65,7 +66,7 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
                 <select
                   value={String(params[p.key] ?? p.defaultValue)}
                   onChange={(e) => setParams((prev) => ({ ...prev, [p.key]: e.target.value }))}
-                  className="h-8 w-36 px-2 rounded-lg bg-surface-2 border border-border text-xs text-fg outline-none focus:border-accent"
+                  className="h-10 sm:h-8 w-36 px-2.5 sm:px-2 rounded-lg bg-surface-2 border border-border text-base sm:text-xs text-fg outline-none focus:border-accent"
                 >
                   {p.options?.map((o) => (
                     <option key={o.value} value={o.value} className="bg-surface text-fg">
@@ -81,7 +82,7 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
                   step={p.step ?? 1}
                   value={params[p.key] ?? p.defaultValue}
                   onChange={(e) => setParams((prev) => ({ ...prev, [p.key]: Number(e.target.value) }))}
-                  className="h-8 w-28 px-2.5 rounded-lg bg-surface-2 border border-border text-xs font-mono text-fg text-right outline-none focus:border-accent"
+                  className="h-10 sm:h-8 w-28 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-xs font-mono text-fg text-right outline-none focus:border-accent"
                 />
               )}
             </div>
@@ -95,7 +96,7 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
-                  className={`w-6 h-6 rounded-full transition-transform ${
+                  className={`w-8 h-8 sm:w-6 sm:h-6 rounded-full transition-transform ${
                     color === c ? 'ring-2 ring-offset-2 ring-offset-surface ring-fg scale-110' : 'hover:scale-105'
                   }`}
                   style={{ background: c }}
@@ -109,13 +110,13 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
           <button
             type="button"
             onClick={onClose}
-            className="h-8 px-3 rounded-lg text-xs font-medium text-fg-muted hover:bg-surface-hover transition-colors"
+            className="h-10 sm:h-8 px-4 sm:px-3 rounded-lg text-xs font-medium text-fg-muted hover:bg-surface-hover transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="h-8 px-4 rounded-lg bg-accent hover:opacity-90 text-white text-xs font-medium transition-opacity"
+            className="h-10 sm:h-8 px-5 sm:px-4 rounded-lg bg-accent hover:opacity-90 text-white text-xs font-medium transition-opacity"
           >
             Apply
           </button>

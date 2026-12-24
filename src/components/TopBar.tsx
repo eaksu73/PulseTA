@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   Moon,
@@ -20,6 +21,11 @@ interface TopBarProps {
   theme: 'dark' | 'light';
   drawerOpen: boolean;
   isWatched: boolean;
+  isMobile?: boolean;
+  isTouch?: boolean;
+  sourceLabel?: string;
+  isSampleSource?: boolean;
+  loadingHistory?: boolean;
   onSelectSymbol: (symbol: string) => void;
   onToggleTheme: () => void;
   onToggleDrawer: () => void;
@@ -36,6 +42,11 @@ export function TopBar({
   theme,
   drawerOpen,
   isWatched,
+  isMobile = false,
+  isTouch = false,
+  sourceLabel,
+  isSampleSource = false,
+  loadingHistory = false,
   onSelectSymbol,
   onToggleTheme,
   onToggleDrawer,
@@ -71,16 +82,17 @@ export function TopBar({
     return () => window.removeEventListener('keydown', onKey);
   }, [searchOpen]);
 
-  // Close dropdown on outside click
+  // Close dropdown on outside click (pointerdown supports touch & mouse)
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
+    if (isMobile) return;
+    const onDocClick = (e: PointerEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
       }
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    document.addEventListener('pointerdown', onDocClick);
+    return () => document.removeEventListener('pointerdown', onDocClick);
+  }, [isMobile]);
 
   // Debounced symbol search
   useEffect(() => {
@@ -113,6 +125,227 @@ export function TopBar({
   const curr = currencySymbol(quote?.currency || 'USD');
   const priceHint = quote?.priceHint ?? 2;
 
+  const mobileSearchOverlay =
+    searchOpen &&
+    isMobile &&
+    createPortal(
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search tickers"
+        className="fixed inset-0 z-[110] bg-bg flex flex-col pt-safe pb-safe"
+      >
+        <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border bg-surface shrink-0">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handlePick(results[0]?.symbol || query);
+            }}
+            className="flex-1 flex items-center gap-2 h-10 px-3 rounded-xl bg-surface-2 border border-border focus-within:border-accent"
+          >
+            <Search className="w-4 h-4 text-accent shrink-0" />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search ticker or company…"
+              className="flex-1 min-w-0 bg-transparent text-base text-fg placeholder:text-fg-subtle outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="p-1 text-fg-subtle hover:text-fg"
+                aria-label="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </form>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setQuery('');
+            }}
+            className="h-10 px-3 rounded-xl text-sm font-medium text-accent hover:bg-surface-hover shrink-0"
+          >
+            Cancel
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-1">
+          {!query.trim() ? (
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle mb-2.5 px-1">
+                Popular
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {QUICK_TICKERS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handlePick(t)}
+                    className="h-9 px-3.5 rounded-lg bg-surface-2 hover:bg-accent-soft hover:text-accent border border-border text-xs font-mono font-semibold text-fg transition-colors"
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : searching ? (
+            <div className="px-3 py-10 text-center text-sm text-fg-subtle">Searching open market symbols…</div>
+          ) : results.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => handlePick(query)}
+              className="w-full min-h-[48px] px-3 py-3 rounded-xl bg-surface-2 border border-border text-center text-sm text-fg-muted"
+            >
+              Load symbol <span className="font-mono font-semibold text-fg">{query.toUpperCase()}</span>
+            </button>
+          ) : (
+            results.map((r) => (
+              <button
+                key={`${r.symbol}-${r.exchange}`}
+                type="button"
+                onClick={() => handlePick(r.symbol)}
+                className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-surface/60 hover:bg-surface-hover border border-border/60 text-left transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-sm text-fg">{r.symbol}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle">
+                      {r.type}
+                    </span>
+                  </div>
+                  <div className="text-xs text-fg-muted truncate mt-0.5">{r.name}</div>
+                </div>
+                <span className="text-[11px] text-fg-subtle shrink-0">{r.exchange}</span>
+              </button>
+            ))
+          )}
+        </div>
+      </div>,
+      document.body,
+    );
+
+  if (isMobile) {
+    return (
+      <>
+        <header className="pt-safe shrink-0 bg-surface border-b border-border z-30">
+          {/* Row 1: Brand + Search + Star + Refresh + Theme */}
+          <div className="h-[44px] px-2.5 flex items-center gap-1.5">
+            <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 select-none">
+              <Activity className="w-4 h-4 stroke-[2.2]" />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(true);
+                setTimeout(() => inputRef.current?.focus(), 0);
+              }}
+              className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border flex items-center gap-2 text-left transition-colors"
+            >
+              <Search className="w-3.5 h-3.5 text-fg-subtle shrink-0" />
+              <span className="font-mono font-semibold text-sm text-fg tracking-wide shrink-0">{symbol}</span>
+              {quote?.shortName && (
+                <span className="text-xs text-fg-subtle truncate">{quote.shortName}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleWatch}
+              className={`h-9 w-9 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                isWatched
+                  ? 'border-warn/40 bg-warn/10 text-warn'
+                  : 'border-transparent hover:bg-surface-hover text-fg-subtle hover:text-fg'
+              }`}
+              title={isWatched ? 'Remove from watchlist' : 'Add to watchlist'}
+              aria-label={isWatched ? 'Remove from watchlist' : 'Add to watchlist'}
+            >
+              <Star className={`w-4 h-4 ${isWatched ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors disabled:opacity-50 shrink-0"
+              title="Refresh live quote"
+              aria-label="Refresh live quote"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-accent' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors shrink-0"
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {/* Row 2: Live Quote + Market State / Source */}
+          <div className="h-[34px] px-2.5 pb-1 flex items-center justify-between gap-2 min-w-0">
+            {quote ? (
+              <div className="flex items-baseline gap-1.5 min-w-0 truncate">
+                <span className="font-mono font-bold text-[15px] tabular-nums tracking-tight text-fg shrink-0">
+                  {curr}
+                  {formatPrice(quote.price, priceHint)}
+                </span>
+                <span
+                  className={`font-mono text-[11px] font-medium tabular-nums truncate ${
+                    isUp ? 'text-bull' : 'text-bear'
+                  }`}
+                >
+                  {formatSignedPrice(quote.change, priceHint)} ({formatPercent(quote.changePercent)})
+                </span>
+              </div>
+            ) : (
+              <div className="h-4 w-32 rounded bg-surface-2 animate-pulse" />
+            )}
+
+            <div className="flex items-center gap-1.5 text-[10px] text-fg-subtle shrink-0">
+              {loadingHistory ? (
+                <span className="flex items-center gap-1 text-accent">
+                  <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                  <span>History…</span>
+                </span>
+              ) : (
+                <span className="flex items-center gap-1">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      isSampleSource
+                        ? 'bg-warn'
+                        : quote?.marketState === 'OPEN'
+                          ? 'bg-bull animate-pulse'
+                          : quote?.marketState === 'PRE' || quote?.marketState === 'POST'
+                            ? 'bg-warn'
+                            : 'bg-fg-subtle'
+                    }`}
+                  />
+                  <span className="truncate max-w-[115px]">
+                    {sourceLabel
+                      ? sourceLabel
+                      : quote
+                        ? `${quote.exchangeCode || quote.exchange} · ${quote.marketState}`
+                        : 'Connecting…'}
+                  </span>
+                </span>
+              )}
+            </div>
+          </div>
+        </header>
+        {mobileSearchOverlay}
+      </>
+    );
+  }
+
   return (
     <header className="h-[52px] shrink-0 flex items-center justify-between gap-3 px-3 bg-surface border-b border-border z-30">
       {/* Left: Brand + Search + Active Quote */}
@@ -138,9 +371,11 @@ export function TopBar({
           >
             <Search className="w-3.5 h-3.5 text-fg-subtle shrink-0" />
             <span className="font-mono font-semibold text-fg tracking-wide">{symbol}</span>
-            <span className="ml-auto hidden sm:inline text-[10px] font-mono text-fg-subtle border border-border rounded px-1">
-              ⌘K
-            </span>
+            {!isTouch && (
+              <span className="ml-auto hidden sm:inline text-[10px] font-mono text-fg-subtle border border-border rounded px-1">
+                ⌘K
+              </span>
+            )}
           </button>
 
           {searchOpen && (

@@ -20,7 +20,7 @@ import {
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
-import { Settings2, X } from 'lucide-react';
+import { Settings2, Undo2, X } from 'lucide-react';
 import type {
   Bar,
   ChartType,
@@ -33,7 +33,7 @@ import type {
 } from '../types/market';
 import { toHeikinAshi } from '../ta/math';
 import { getIndicatorEducation } from '../ta/education';
-import { formatDateTime, formatPrice, formatVolume, readableTextColor } from '../utils/format';
+import { formatDateTime, formatPrice, formatShortTime, formatVolume, readableTextColor } from '../utils/format';
 import { DrawingOverlay } from './DrawingOverlay';
 import { InfoTooltip } from './InfoTooltip';
 
@@ -57,6 +57,7 @@ interface MainChartProps {
   patterns: PatternMatch[];
   showPatterns: boolean;
   focusTime: number | null;
+  focusSeq?: number;
   volumeProfile: VolumeProfileBucket[] | null;
   compare: CompareSeriesData | null;
   activeTool: DrawingTool;
@@ -64,6 +65,13 @@ interface MainChartProps {
   timeSelection: TimeRangeSelection | null;
   magnet: boolean;
   drawings: DrawingObject[];
+  isMobile?: boolean;
+  isCompact?: boolean;
+  isDesktop?: boolean;
+  hasMultiplePanes?: boolean;
+  drawingCount?: number;
+  onUndoDrawing?: () => void;
+  onCancelMode?: () => void;
   onAddDrawing: (d: DrawingObject) => void;
   onToolComplete: () => void;
   onTimeSelectionChange: (sel: TimeRangeSelection | null) => void;
@@ -104,6 +112,7 @@ export function MainChart({
   patterns,
   showPatterns,
   focusTime,
+  focusSeq = 0,
   volumeProfile,
   compare,
   activeTool,
@@ -111,6 +120,13 @@ export function MainChart({
   timeSelection,
   magnet,
   drawings,
+  isMobile = false,
+  isCompact = false,
+  isDesktop = true,
+  hasMultiplePanes = false,
+  drawingCount = 0,
+  onUndoDrawing,
+  onCancelMode,
   onAddDrawing,
   onToolComplete,
   onTimeSelectionChange,
@@ -564,16 +580,30 @@ export function MainChart({
     }
   }, [showTimeAxis, chartState.chart]);
 
-  // Disable chart drag-panning temporarily while in explicit Range Select mode
+  // Dynamically update right price-scale width on compact screens without recreating chart
   useEffect(() => {
     const chart = aliveChartRef.current;
     if (!chart) return;
     try {
-      chart.applyOptions({ handleScroll: { pressedMouseMove: !rangeSelectMode } });
+      chart.applyOptions({
+        rightPriceScale: { minimumWidth: isCompact ? 54 : 68 },
+      });
     } catch {
       // ignore
     }
-  }, [rangeSelectMode, chartState.chart]);
+  }, [isCompact, chartState.chart]);
+
+  // Disable chart drag-panning & touch drag temporarily while in Range Select or Drawing mode
+  useEffect(() => {
+    const chart = aliveChartRef.current;
+    if (!chart) return;
+    const lockPan = rangeSelectMode || activeTool !== 'cursor';
+    try {
+      chart.applyOptions({ handleScroll: { pressedMouseMove: !lockPan, horzTouchDrag: !lockPan } });
+    } catch {
+      // ignore
+    }
+  }, [rangeSelectMode, activeTool, chartState.chart]);
 
   // Reset / Fit view trigger
   useEffect(() => {
@@ -582,74 +612,135 @@ export function MainChart({
     }
   }, [resetSignal]);
 
-  // Scroll to specific timestamp when user clicks a pattern in drawer
+  // Scroll to specific timestamp when user clicks a pattern in drawer (rAF handles mobile tab unhide)
   useEffect(() => {
     const chart = aliveChartRef.current;
     if (!focusTime || !chart || bars.length === 0) return;
-    const idx = bars.findIndex((b) => b.time >= focusTime);
-    if (idx >= 0) {
-      const span = 45;
-      chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, idx - span / 2),
-        to: Math.min(bars.length - 1 + 4, idx + span / 2),
-      });
-    }
-  }, [focusTime, bars]);
+    const raf = requestAnimationFrame(() => {
+      if (!aliveChartRef.current) return;
+      const idx = bars.findIndex((b) => b.time >= focusTime);
+      if (idx >= 0) {
+        const span = isMobile ? 32 : 45;
+        aliveChartRef.current.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, idx - span / 2),
+          to: Math.min(bars.length - 1 + 4, idx + span / 2),
+        });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusTime, focusSeq, bars, isMobile]);
+
+  const showModeHud = !isDesktop && (activeTool !== 'cursor' || rangeSelectMode);
+  const modeHint = rangeSelectMode
+    ? 'Drag across chart to measure range'
+    : activeTool === 'horizontal' || activeTool === 'vertical'
+      ? `Tap chart to place ${activeTool}`
+      : activeTool === 'channel'
+        ? 'Tap 3 points (or drag + tap) for channel'
+        : `Drag or tap 2 points for ${activeTool}`;
 
   return (
-    <div className="relative flex-1 min-h-[260px] w-full overflow-hidden bg-bg">
+    <div
+      className={`relative w-full overflow-hidden bg-bg ${
+        isMobile && hasMultiplePanes ? 'h-[52dvh] min-h-[280px] shrink-0' : 'flex-1 min-h-[300px] md:min-h-[260px]'
+      }`}
+    >
       {/* Uncluttered Floating OHLCV + Overlay Legend */}
-      <div className="pointer-events-none absolute left-3 top-2.5 z-20 flex flex-col gap-1 max-w-[calc(100%-90px)]">
+      <div
+        className={`pointer-events-none absolute left-2.5 md:left-3 top-2 md:top-2.5 z-20 flex flex-col gap-1 ${
+          isMobile ? 'max-w-[calc(100%-64px)]' : 'max-w-[calc(100%-90px)]'
+        }`}
+      >
         {activeBar && (
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums bg-bg/70 backdrop-blur-[2px] rounded px-1.5 py-0.5">
-            <span className="font-sans font-semibold text-fg text-xs">{symbol}</span>
-            <span className="text-fg-subtle">{formatDateTime(activeBar.time, intraday)}</span>
-            <span>
-              <span className="text-fg-subtle">O </span>
-              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-                {formatPrice(activeBar.open, priceHint)}
+          isMobile ? (
+            <div className="flex items-center gap-x-1.5 text-[9.5px] font-mono tabular-nums bg-bg/75 backdrop-blur-[2px] rounded px-1.5 py-0.5 overflow-x-auto no-scrollbar whitespace-nowrap">
+              {hoveredBar && (
+                <span className="text-fg-subtle">{formatShortTime(activeBar.time, intraday)}</span>
+              )}
+              <span>
+                <span className="text-fg-subtle">O</span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.open, priceHint)}
+                </span>
               </span>
-            </span>
-            <span>
-              <span className="text-fg-subtle">H </span>
-              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-                {formatPrice(activeBar.high, priceHint)}
+              <span>
+                <span className="text-fg-subtle">H</span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.high, priceHint)}
+                </span>
               </span>
-            </span>
-            <span>
-              <span className="text-fg-subtle">L </span>
-              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-                {formatPrice(activeBar.low, priceHint)}
+              <span>
+                <span className="text-fg-subtle">L</span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.low, priceHint)}
+                </span>
               </span>
-            </span>
-            <span>
-              <span className="text-fg-subtle">C </span>
-              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-                {formatPrice(activeBar.close, priceHint)}
+              <span>
+                <span className="text-fg-subtle">C</span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.close, priceHint)}
+                </span>
               </span>
-            </span>
-            <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-              {barChange >= 0 ? '+' : ''}
-              {formatPrice(barChange, priceHint)} ({barChangePct >= 0 ? '+' : ''}
-              {barChangePct.toFixed(2)}%)
-            </span>
-            <span>
-              <span className="text-fg-subtle">V </span>
-              <span className="text-fg-muted">{formatVolume(activeBar.volume)}</span>
-            </span>
-          </div>
+              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                {barChangePct >= 0 ? '+' : ''}
+                {barChangePct.toFixed(2)}%
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums bg-bg/70 backdrop-blur-[2px] rounded px-1.5 py-0.5">
+              <span className="font-sans font-semibold text-fg text-xs">{symbol}</span>
+              <span className="text-fg-subtle">{formatDateTime(activeBar.time, intraday)}</span>
+              <span>
+                <span className="text-fg-subtle">O </span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.open, priceHint)}
+                </span>
+              </span>
+              <span>
+                <span className="text-fg-subtle">H </span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.high, priceHint)}
+                </span>
+              </span>
+              <span>
+                <span className="text-fg-subtle">L </span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.low, priceHint)}
+                </span>
+              </span>
+              <span>
+                <span className="text-fg-subtle">C </span>
+                <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                  {formatPrice(activeBar.close, priceHint)}
+                </span>
+              </span>
+              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
+                {barChange >= 0 ? '+' : ''}
+                {formatPrice(barChange, priceHint)} ({barChangePct >= 0 ? '+' : ''}
+                {barChangePct.toFixed(2)}%)
+              </span>
+              <span>
+                <span className="text-fg-subtle">V </span>
+                <span className="text-fg-muted">{formatVolume(activeBar.volume)}</span>
+              </span>
+            </div>
+          )
         )}
 
         {/* Active Overlays Legend Chips */}
         {(overlays.length > 0 || compare) && (
-          <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+          <div
+            className={`flex items-center gap-1.5 pointer-events-auto ${
+              isMobile ? 'flex-nowrap overflow-x-auto no-scrollbar max-w-full' : 'flex-wrap'
+            }`}
+          >
             {overlays.map((ov) => {
               const color = ov.plots[0]?.color || ov.def.defaultColor;
               const lastV = ov.plots[0]?.values.length ? ov.plots[0].values[ov.plots[0].values.length - 1] : null;
               return (
                 <div
                   key={ov.uid}
-                  className="group flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px] font-mono tabular-nums"
+                  className="group shrink-0 flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px] font-mono tabular-nums"
                 >
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
                   <InfoTooltip
@@ -666,7 +757,7 @@ export function MainChart({
                   <button
                     type="button"
                     onClick={() => onConfigureIndicator(ov.uid)}
-                    className="p-0.5 rounded hover:bg-surface-hover text-fg-subtle hover:text-fg"
+                    className={`${isMobile ? 'p-1' : 'p-0.5'} rounded hover:bg-surface-hover text-fg-subtle hover:text-fg`}
                     title="Settings"
                   >
                     <Settings2 className="w-2.5 h-2.5" />
@@ -674,7 +765,7 @@ export function MainChart({
                   <button
                     type="button"
                     onClick={() => onRemoveIndicator(ov.uid)}
-                    className="p-0.5 rounded hover:bg-surface-hover text-fg-subtle hover:text-bear"
+                    className={`${isMobile ? 'p-1' : 'p-0.5'} rounded hover:bg-surface-hover text-fg-subtle hover:text-bear`}
                     title="Remove"
                   >
                     <X className="w-2.5 h-2.5" />
@@ -683,13 +774,13 @@ export function MainChart({
               );
             })}
             {compare && (
-              <div className="flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px]">
+              <div className="shrink-0 flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px]">
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: compare.color }} />
                 <span className="font-semibold text-fg-muted">vs {compare.symbol} (%)</span>
                 <button
                   type="button"
                   onClick={onClearCompare}
-                  className="p-0.5 rounded hover:bg-surface-hover text-fg-subtle hover:text-bear"
+                  className={`${isMobile ? 'p-1' : 'p-0.5'} rounded hover:bg-surface-hover text-fg-subtle hover:text-bear`}
                   title="Remove comparison"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -699,6 +790,33 @@ export function MainChart({
           </div>
         )}
       </div>
+
+      {/* Floating Active Tool / Range HUD (mobile & tablet) */}
+      {showModeHud && (
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-accent/40 shadow-xl text-[11px] max-w-[calc(100%-24px)]">
+          <span className="text-fg truncate">{modeHint}</span>
+          {activeTool !== 'cursor' && drawingCount > 0 && onUndoDrawing && (
+            <button
+              type="button"
+              onClick={onUndoDrawing}
+              className="h-7 px-2 rounded-full bg-surface-2 hover:bg-surface-hover text-fg-muted hover:text-fg flex items-center gap-1 shrink-0"
+              aria-label="Undo last drawing"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>Undo</span>
+            </button>
+          )}
+          {onCancelMode && (
+            <button
+              type="button"
+              onClick={onCancelMode}
+              className="h-7 px-2.5 rounded-full bg-accent text-white font-medium shrink-0"
+            >
+              Done
+            </button>
+          )}
+        </div>
+      )}
 
       <div
         ref={containerRef}

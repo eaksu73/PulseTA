@@ -17,6 +17,8 @@ interface PeriodPerformanceBarProps {
   intraday: boolean;
   loading: boolean;
   rangeSelectMode: boolean;
+  isMobile?: boolean;
+  isTouch?: boolean;
   onClearSelection: () => void;
   onOpenStats: () => void;
 }
@@ -29,13 +31,15 @@ export function PeriodPerformanceBar({
   intraday,
   loading,
   rangeSelectMode,
+  isMobile = false,
+  isTouch = false,
   onClearSelection,
   onOpenStats,
 }: PeriodPerformanceBarProps) {
   if (!performance) {
     if (!loading) return null;
     return (
-      <div className="h-[36px] shrink-0 px-3 flex items-center gap-3 bg-surface/65 border-b border-border">
+      <div className="h-[34px] md:h-[36px] shrink-0 px-2.5 md:px-3 flex items-center gap-3 bg-surface/65 border-b border-border">
         <div className="h-5 w-24 rounded-md bg-surface-2 animate-pulse" />
         <div className="h-3.5 w-16 rounded bg-surface-2 animate-pulse" />
         <div className="h-3.5 w-36 rounded bg-surface-2 animate-pulse hidden sm:block" />
@@ -58,7 +62,7 @@ export function PeriodPerformanceBar({
   const Icon = isFlat ? Minus : isUp ? TrendingUp : TrendingDown;
 
   return (
-    <div className="h-[36px] shrink-0 px-3 flex items-center justify-between gap-2 border-b bg-surface/65 border-border select-none overflow-hidden">
+    <div className="h-[34px] md:h-[36px] shrink-0 px-2.5 md:px-3 flex items-center justify-between gap-2 border-b bg-surface/65 border-border select-none overflow-hidden">
       {/* Left: Prominent % Change for the pre-defined timeframe + Supporting Metrics */}
       <div className="flex items-center gap-2.5 min-w-0">
         {/* Primary focal badge */}
@@ -136,7 +140,7 @@ export function PeriodPerformanceBar({
           <button
             type="button"
             onClick={onClearSelection}
-            className="h-6 px-2 rounded-md flex items-center gap-1 bg-surface hover:bg-surface-hover border border-border-strong text-[10px] font-medium text-fg transition-colors whitespace-nowrap"
+            className="h-7 md:h-6 px-2.5 md:px-2 rounded-md flex items-center gap-1 bg-surface hover:bg-surface-hover border border-border-strong text-[10px] font-medium text-fg transition-colors whitespace-nowrap"
             title="Clear range selection on chart (Esc)"
           >
             <X className="w-3 h-3" />
@@ -146,22 +150,24 @@ export function PeriodPerformanceBar({
           <span className="text-[10px] text-accent font-medium mr-1 whitespace-nowrap">
             Drag on chart to select range…
           </span>
-        ) : (
+        ) : !isTouch ? (
           <span className="hidden lg:inline text-[10px] text-fg-subtle mr-1 whitespace-nowrap">
             <kbd className="font-mono px-1 py-0 rounded bg-surface-2 border border-border text-[9px]">Shift</kbd>
             +Drag to select
           </span>
-        )}
+        ) : null}
 
-        <button
-          type="button"
-          onClick={onOpenStats}
-          className="h-6 px-2 rounded-md flex items-center gap-1 text-[10px] font-medium text-fg-muted hover:text-fg hover:bg-surface-hover border border-transparent hover:border-border transition-colors"
-          title="Open detailed statistics"
-        >
-          <BarChart3 className="w-3 h-3" />
-          <span className="hidden sm:inline">Stats</span>
-        </button>
+        {!isMobile && (
+          <button
+            type="button"
+            onClick={onOpenStats}
+            className="h-6 px-2 rounded-md flex items-center gap-1 text-[10px] font-medium text-fg-muted hover:text-fg hover:bg-surface-hover border border-transparent hover:border-border transition-colors"
+            title="Open detailed statistics"
+          >
+            <BarChart3 className="w-3 h-3" />
+            <span className="hidden sm:inline">Stats</span>
+          </button>
+        )}
       </div>
     </div>
   );

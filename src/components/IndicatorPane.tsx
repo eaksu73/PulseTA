@@ -27,6 +27,8 @@ interface IndicatorPaneProps {
   height: number;
   showTimeAxis: boolean;
   intraday: boolean;
+  isCompact?: boolean;
+  isMobile?: boolean;
   registerChart: (
     id: string,
     chart: IChartApi | null,
@@ -140,6 +142,8 @@ export function IndicatorPane({
   height,
   showTimeAxis,
   intraday,
+  isCompact = false,
+  isMobile = false,
   registerChart,
   onLogicalRangeChange,
   onHoverTime,
@@ -170,7 +174,7 @@ export function IndicatorPane({
   }, [onLogicalRangeChange, onHoverTime]);
 
   const [legendValues, setLegendValues] = useState<{ label: string; value: string; color: string }[]>([]);
-  const headerHeight = 24;
+  const headerHeight = isMobile ? 28 : 24;
   const timeAxisReserve = showTimeAxis ? 26 : 0;
   const totalHeight = height + timeAxisReserve;
   const plotHeight = Math.max(76, height - headerHeight) + timeAxisReserve;
@@ -494,13 +498,14 @@ export function IndicatorPane({
     try {
       chart.applyOptions({
         height: plotHeight,
+        rightPriceScale: { minimumWidth: isCompact ? 54 : 68 },
         timeScale: { visible: showTimeAxis },
         crosshair: { vertLine: { labelVisible: showTimeAxis } },
       });
     } catch {
       // ignore
     }
-  }, [plotHeight, showTimeAxis]);
+  }, [plotHeight, showTimeAxis, isCompact]);
 
   return (
     <div className="flex flex-col border-t border-border bg-bg shrink-0" style={{ height: totalHeight }}>
@@ -508,7 +513,7 @@ export function IndicatorPane({
         className="flex items-center justify-between gap-2 px-2.5 bg-surface/50 border-b border-border/60 shrink-0"
         style={{ height: headerHeight }}
       >
-        <div className="group flex items-center gap-2 text-[11px] min-w-0 overflow-hidden">
+        <div className="group flex items-center gap-2 text-[10px] md:text-[11px] min-w-0 flex-1 overflow-x-auto no-scrollbar whitespace-nowrap">
           <InfoTooltip
             entry={getIndicatorEducation(indicator.def)}
             trigger="label"
@@ -517,7 +522,7 @@ export function IndicatorPane({
           >
             {indicator.label}
           </InfoTooltip>
-          <div className="flex items-center gap-2.5 font-mono tabular-nums truncate">
+          <div className="flex items-center gap-2 md:gap-2.5 font-mono tabular-nums shrink-0">
             {legendValues.map((lv) => (
               <span key={lv.label} style={{ color: lv.color }}>
                 {lv.label} {lv.value}
@@ -529,18 +534,18 @@ export function IndicatorPane({
           <button
             type="button"
             onClick={() => onConfigure(indicator.uid)}
-            className="p-0.5 rounded hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors"
+            className="p-1.5 md:p-0.5 rounded hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors"
             title="Configure indicator"
           >
-            <Settings2 className="w-3 h-3" />
+            <Settings2 className="w-3.5 h-3.5 md:w-3 md:h-3" />
           </button>
           <button
             type="button"
             onClick={() => onRemove(indicator.uid)}
-            className="p-0.5 rounded hover:bg-surface-hover text-fg-muted hover:text-bear transition-colors"
+            className="p-1.5 md:p-0.5 rounded hover:bg-surface-hover text-fg-muted hover:text-bear transition-colors"
             title="Remove indicator"
           >
-            <X className="w-3 h-3" />
+            <X className="w-3.5 h-3.5 md:w-3 md:h-3" />
           </button>
         </div>
       </div>

@@ -11,6 +11,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  X,
 } from 'lucide-react';
 import type { DrawingTool } from '../types/market';
 
@@ -18,10 +19,12 @@ interface DrawingRailProps {
   activeTool: DrawingTool;
   magnet: boolean;
   drawingCount: number;
+  orientation?: 'vertical' | 'horizontal';
   onSelectTool: (tool: DrawingTool) => void;
   onToggleMagnet: () => void;
   onUndo: () => void;
   onClearAll: () => void;
+  onClose?: () => void;
 }
 
 const TOOLS: { id: DrawingTool; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -40,11 +43,99 @@ export function DrawingRail({
   activeTool,
   magnet,
   drawingCount,
+  orientation = 'vertical',
   onSelectTool,
   onToggleMagnet,
   onUndo,
   onClearAll,
+  onClose,
 }: DrawingRailProps) {
+  if (orientation === 'horizontal') {
+    return (
+      <div
+        role="toolbar"
+        aria-label="Drawing tools"
+        className="h-[48px] shrink-0 bg-surface border-t border-border px-2 flex items-center gap-1 overflow-x-auto no-scrollbar z-20 select-none"
+      >
+        {TOOLS.map((t) => {
+          const Icon = t.icon;
+          const active = activeTool === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onSelectTool(t.id)}
+              title={t.label}
+              aria-label={t.label}
+              aria-pressed={active}
+              className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+                active
+                  ? 'bg-accent text-white shadow-xs'
+                  : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+            </button>
+          );
+        })}
+
+        <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
+
+        <button
+          type="button"
+          onClick={onToggleMagnet}
+          title="OHLC Magnet Snap"
+          aria-label="OHLC Magnet Snap"
+          aria-pressed={magnet}
+          className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+            magnet
+              ? 'bg-warn/15 text-warn border border-warn/30'
+              : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+        >
+          <Magnet className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={drawingCount === 0}
+          title="Undo last drawing"
+          aria-label="Undo last drawing"
+          className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-hover disabled:opacity-30 transition-colors"
+        >
+          <Undo2 className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onClearAll}
+          disabled={drawingCount === 0}
+          title="Clear all drawings"
+          aria-label="Clear all drawings"
+          className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-bear hover:bg-bear/10 disabled:opacity-30 transition-colors"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+
+        {onClose && (
+          <>
+            <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
+            <button
+              type="button"
+              onClick={onClose}
+              title="Hide drawing tools"
+              aria-label="Hide drawing tools"
+              className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-subtle hover:text-fg hover:bg-surface-hover transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <aside className="w-[42px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-2 gap-1 z-20 select-none">
       {TOOLS.map((t) => {

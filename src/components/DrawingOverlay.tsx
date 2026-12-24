@@ -93,6 +93,8 @@ export function DrawingOverlay({
   const [hoverPoint, setHoverPoint] = useState<DrawingPoint | null>(null);
   const [shiftDown, setShiftDown] = useState(false);
   const dragStartTimeRef = useRef<number | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const downPosRef = useRef<{ x: number; y: number; pt: DrawingPoint } | null>(null);
   const [isDraggingRange, setIsDraggingRange] = useState(false);
   const rafRef = useRef<number | null>(null);
 
@@ -355,10 +357,10 @@ export function DrawingOverlay({
         ctx.font = '500 10px "JetBrains Mono", monospace';
         const w2 = ctx.measureText(line2).width;
         const w3 = ctx.measureText(line3).width;
-        const cardW = Math.max(w1, w2, w3) + 20;
+        const cardW = Math.min(Math.max(140, plotW - 12), Math.max(w1, w2, w3) + 20);
         const cardH = 54;
         const px = Math.max(6, Math.min(plotW - cardW - 6, left + width / 2 - cardW / 2));
-        const py = Math.max(8, Math.min(plotH - cardH - 8, 86));
+        const py = Math.max(8, Math.min(plotH - cardH - 8, plotW < 440 ? 58 : 86));
 
         ctx.setLineDash([]);
         ctx.fillStyle = theme === 'dark' ? 'rgba(17, 22, 32, 0.94)' : 'rgba(255, 255, 255, 0.96)';
@@ -632,87 +634,159 @@ export function DrawingOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, timeSelection, theme, priceHint, intraday, activeTool]);
 
-  // Drag listeners for manual time-range selection (window-scoped so mouseup outside canvas works)
-  useEffect(() => {
-    if (!isDraggingRange) return;
-    const onMove = (e: MouseEvent) => {
-      const canvas = canvasRef.current;
-      if (!canvas || dragStartTimeRef.current == null) return;
-      const rect = canvas.getBoundingClientRect();
+  const commitDrawing = (pts: DrawingPoint[]) => {
+    if (activeTool === 'cursor') return;
+    onAddDrawing({
+      id: `${activeTool}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tool: activeTool,
+      points: pts,
+      color: defaultColorForTool(activeTool),
+      lineWidth: 1.75,
+    });
+    setDraftPoints([]);
+    setHoverPoint(null);
+    onToolComplete();
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (canDragRange) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const t = xToBarTime(e.clientX - rect.left);
+      if (t == null) return;
+      activePointerIdRef.current = e.pointerId;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore unsupported capture
+      }
+      dragStartTimeRef.current = t;
+      setIsDraggingRange(true);
+      onTimeSelectionChange({ startTime: t, endTime: t });
+      return;
+    }
+
+    if (activeTool !== 'cursor') {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pt = xyToPoint(x, y);
+      if (!pt) return;
+      activePointerIdRef.current = e.pointerId;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore unsupported capture
+      }
+      downPosRef.current = { x, y, pt };
+      setHoverPoint(pt);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isDraggingRange && dragStartTimeRef.current != null) {
+      if (activePointerIdRef.current != null && e.pointerId !== activePointerIdRef.current) return;
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
       const t = xToBarTime(e.clientX - rect.left);
       if (t == null) return;
       onTimeSelectionChange({
         startTime: Math.min(dragStartTimeRef.current, t),
         endTime: Math.max(dragStartTimeRef.current, t),
       });
-    };
-    const onUp = () => {
-      dragStartTimeRef.current = null;
-      setIsDraggingRange(false);
-      onRangeSelectComplete();
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDraggingRange, chart, bars]);
+      return;
+    }
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || !canDragRange) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const t = xToBarTime(e.clientX - rect.left);
-    if (t == null) return;
-    dragStartTimeRef.current = t;
-    setIsDraggingRange(true);
-    onTimeSelectionChange({ startTime: t, endTime: t });
-  };
-
-  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (activeTool === 'cursor') return;
+    if (activePointerIdRef.current != null && e.pointerId !== activePointerIdRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pt = xyToPoint(e.clientX - rect.left, e.clientY - rect.top);
     if (!pt) return;
-    const needed = toolPointCount(activeTool);
-    const next = [...draftPoints, pt];
-    if (next.length >= needed) {
-      onAddDrawing({
-        id: `${activeTool}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        tool: activeTool,
-        points: next,
-        color: defaultColorForTool(activeTool),
-        lineWidth: 1.75,
-      });
-      setDraftPoints([]);
-      setHoverPoint(null);
-      onToolComplete();
-    } else {
-      setDraftPoints(next);
+    // Preview live drag for first stroke on 2- or 3-point tools
+    if (downPosRef.current && draftPoints.length === 0 && toolPointCount(activeTool) >= 2) {
+      setDraftPoints([downPosRef.current.pt]);
     }
+    setHoverPoint(pt);
   };
 
-  const handleMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (activeTool === 'cursor') return;
+  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    if (activePointerIdRef.current != null && e.pointerId !== activePointerIdRef.current) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    activePointerIdRef.current = null;
+
+    if (isDraggingRange) {
+      dragStartTimeRef.current = null;
+      setIsDraggingRange(false);
+      onRangeSelectComplete();
+      return;
+    }
+
+    const down = downPosRef.current;
+    downPosRef.current = null;
+    if (cancelled || activeTool === 'cursor' || !down) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
-    setHoverPoint(xyToPoint(e.clientX - rect.left, e.clientY - rect.top));
+    const endX = e.clientX - rect.left;
+    const endY = e.clientY - rect.top;
+    const endPt = xyToPoint(endX, endY) || down.pt;
+    const dist = Math.hypot(endX - down.x, endY - down.y);
+    const needed = toolPointCount(activeTool);
+
+    // 1-point tools commit immediately on pointerup
+    if (needed === 1) {
+      commitDrawing([endPt]);
+      return;
+    }
+
+    // Press-drag-release gesture support on first stroke
+    if (dist > 10 && draftPoints.length <= 1) {
+      if (needed === 2) {
+        commitDrawing([down.pt, endPt]);
+        return;
+      }
+      // For 3-point channel, lock in first 2 points and await 3rd tap
+      setDraftPoints([down.pt, endPt]);
+      setHoverPoint(endPt);
+      return;
+    }
+
+    // Standard click-click / tap-tap flow
+    const base = draftPoints.length === 1 && draftPoints[0].time === down.pt.time && draftPoints[0].price === down.pt.price
+      ? draftPoints
+      : [...draftPoints, endPt];
+    if (base.length >= needed) {
+      commitDrawing(base.slice(0, needed));
+    } else {
+      setDraftPoints(base);
+    }
   };
 
   return (
     <canvas
       ref={canvasRef}
-      onMouseDown={handleMouseDown}
-      onClick={handleClick}
-      onMouseMove={handleMove}
-      onMouseLeave={() => setHoverPoint(null)}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={(e) => finishPointer(e, false)}
+      onPointerCancel={(e) => finishPointer(e, true)}
+      onPointerLeave={() => {
+        if (!downPosRef.current && !isDraggingRange) setHoverPoint(null);
+      }}
       className={`absolute inset-0 z-10 ${
         activeTool !== 'cursor'
-          ? 'cursor-crosshair pointer-events-auto'
+          ? 'cursor-crosshair pointer-events-auto touch-none'
           : canDragRange
-            ? 'cursor-col-resize pointer-events-auto'
+            ? 'cursor-col-resize pointer-events-auto touch-none'
             : 'pointer-events-none'
       }`}
     />
