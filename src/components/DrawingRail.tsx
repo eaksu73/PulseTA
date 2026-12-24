@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DrawingTool } from '../types/market';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface DrawingRailProps {
   activeTool: DrawingTool;
@@ -55,72 +56,77 @@ export function DrawingRail({
       <div
         role="toolbar"
         aria-label="Drawing tools"
-        className="h-[48px] shrink-0 bg-surface border-t border-border px-2 flex items-center gap-1 overflow-x-auto no-scrollbar z-20 select-none"
+        className="h-[48px] shrink-0 bg-surface border-t border-border px-2 flex items-center gap-1 z-20 select-none"
       >
-        {TOOLS.map((t) => {
-          const Icon = t.icon;
-          const active = activeTool === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => onSelectTool(t.id)}
-              title={t.label}
-              aria-label={t.label}
-              aria-pressed={active}
-              className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
-                active
-                  ? 'bg-accent text-white shadow-xs'
-                  : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-            </button>
-          );
-        })}
-
-        <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
-
-        <button
-          type="button"
-          onClick={onToggleMagnet}
-          title="OHLC Magnet Snap"
-          aria-label="OHLC Magnet Snap"
-          aria-pressed={magnet}
-          className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
-            magnet
-              ? 'bg-warn/15 text-warn border border-warn/30'
-              : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
-          }`}
+        <HorizontalScrollStrip
+          className="flex-1 min-w-0"
+          contentClassName="flex items-center gap-1"
+          ariaLabel="Drawing tool buttons"
         >
-          <Magnet className="w-4 h-4" />
-        </button>
+          {TOOLS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onSelectTool(t.id)}
+                title={t.label}
+                aria-label={t.label}
+                aria-pressed={active}
+                className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+                  active
+                    ? 'bg-accent text-white shadow-xs'
+                    : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            );
+          })}
 
-        <button
-          type="button"
-          onClick={onUndo}
-          disabled={drawingCount === 0}
-          title="Undo last drawing"
-          aria-label="Undo last drawing"
-          className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-hover disabled:opacity-30 transition-colors"
-        >
-          <Undo2 className="w-4 h-4" />
-        </button>
+          <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
 
-        <button
-          type="button"
-          onClick={onClearAll}
-          disabled={drawingCount === 0}
-          title="Clear all drawings"
-          aria-label="Clear all drawings"
-          className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-bear hover:bg-bear/10 disabled:opacity-30 transition-colors"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+          <button
+            type="button"
+            onClick={onToggleMagnet}
+            title="OHLC Magnet Snap"
+            aria-label="OHLC Magnet Snap"
+            aria-pressed={magnet}
+            className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+              magnet
+                ? 'bg-warn/15 text-warn border border-warn/30'
+                : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+            }`}
+          >
+            <Magnet className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={drawingCount === 0}
+            title="Undo last drawing"
+            aria-label="Undo last drawing"
+            className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-hover disabled:opacity-30 transition-colors"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onClearAll}
+            disabled={drawingCount === 0}
+            title="Clear all drawings"
+            aria-label="Clear all drawings"
+            className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-bear hover:bg-bear/10 disabled:opacity-30 transition-colors"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </HorizontalScrollStrip>
 
         {onClose && (
-          <>
-            <div className="h-6 w-px bg-border mx-0.5 shrink-0" />
+          <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-border">
             <button
               type="button"
               onClick={onClose}
@@ -130,7 +136,7 @@ export function DrawingRail({
             >
               <X className="w-4 h-4" />
             </button>
-          </>
+          </div>
         )}
       </div>
     );

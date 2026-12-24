@@ -84,7 +84,7 @@ function writeStorage(key: string, value: unknown): void {
 }
 
 export function App() {
-  const { isCompact, isMobile, isTablet, isDesktop, isTouch } = useViewport();
+  const { isCompact, isPhone, isMobile, isTablet, isDesktop, isTouch } = useViewport();
 
   const [symbol, setSymbol] = useState<string>('^IXIC');
   const [range, setRange] = useState<string>('1y');
@@ -778,6 +778,7 @@ export function App() {
         showPatterns={showPatterns}
         rangeSelectMode={rangeSelectMode}
         compareSymbol={compareSymbol}
+        isPhone={isPhone}
         isMobile={isMobile}
         isDesktop={isDesktop}
         drawToolsOpen={drawToolsOpen}

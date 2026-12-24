@@ -2,10 +2,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { createMarketDataMiddleware } from './server/marketApi.mjs';
+import { getBuildInfo } from './buildInfo.mjs';
 
 export default defineConfig({
   define: {
     __SINGLE_FILE__: JSON.stringify(false),
+    __BUILD_INFO__: JSON.stringify(getBuildInfo(false)),
   },
   plugins: [
     react(),

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  Check,
+  Copy,
+  ExternalLink,
   Moon,
   PanelRight,
   RefreshCw,
@@ -35,6 +38,18 @@ interface TopBarProps {
 
 const QUICK_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SPY', 'BTC-USD', 'EURUSD=X'];
 
+const BUILD_INFO: BuildInfo =
+  typeof __BUILD_INFO__ !== 'undefined'
+    ? __BUILD_INFO__
+    : { version: '1.5.1', commit: 'dev', builtAt: new Date().toISOString(), mode: 'web' };
+
+function formatBuildTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
 export function TopBar({
   quote,
   symbol,
@@ -57,8 +72,20 @@ export function TopBar({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [buildInfoOpen, setBuildInfoOpen] = useState(false);
+  const [buildInfoPos, setBuildInfoPos] = useState<{ top: number; left: number }>({ top: 56, left: 12 });
+  const [copiedBuildInfo, setCopiedBuildInfo] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const brandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const buildInfoRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Keyboard shortcut: / or Cmd/Ctrl+K
   useEffect(() => {
@@ -73,6 +100,8 @@ export function TopBar({
         e.preventDefault();
         setSearchOpen(true);
         setTimeout(() => inputRef.current?.focus(), 0);
+      } else if (e.key === 'Escape' && buildInfoOpen) {
+        setBuildInfoOpen(false);
       } else if (e.key === 'Escape' && searchOpen) {
         setSearchOpen(false);
         setQuery('');
@@ -80,19 +109,39 @@ export function TopBar({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [searchOpen]);
+  }, [searchOpen, buildInfoOpen]);
 
   // Close dropdown on outside click (pointerdown supports touch & mouse)
   useEffect(() => {
     if (isMobile) return;
     const onDocClick = (e: PointerEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (wrapperRef.current && !wrapperRef.current.contains(target)) {
         setSearchOpen(false);
       }
+      if (
+        buildInfoOpen &&
+        !brandBtnRef.current?.contains(target) &&
+        !buildInfoRef.current?.contains(target)
+      ) {
+        setBuildInfoOpen(false);
+      }
+    };
+    const onResize = () => {
+      if (!buildInfoOpen || !brandBtnRef.current) return;
+      const r = brandBtnRef.current.getBoundingClientRect();
+      setBuildInfoPos({
+        top: r.bottom + 6,
+        left: Math.max(8, Math.min(r.left, window.innerWidth - 272)),
+      });
     };
     document.addEventListener('pointerdown', onDocClick);
-    return () => document.removeEventListener('pointerdown', onDocClick);
-  }, [isMobile]);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onDocClick);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [isMobile, buildInfoOpen]);
 
   // Debounced symbol search
   useEffect(() => {
@@ -124,6 +173,164 @@ export function TopBar({
   const isUp = (quote?.change ?? 0) >= 0;
   const curr = currencySymbol(quote?.currency || 'USD');
   const priceHint = quote?.priceHint ?? 2;
+
+  const isSingleFile = BUILD_INFO.mode === 'single-file';
+  const builtLabel = formatBuildTime(BUILD_INFO.builtAt);
+  const pageHost =
+    typeof window === 'undefined'
+      ? '—'
+      : window.location.protocol === 'file:'
+        ? 'Local File'
+        : window.location.host || 'Local File';
+
+  const toggleBuildInfo = () => {
+    setSearchOpen(false);
+    setBuildInfoOpen((prev) => {
+      const next = !prev;
+      if (next && !isMobile && brandBtnRef.current) {
+        const r = brandBtnRef.current.getBoundingClientRect();
+        setBuildInfoPos({
+          top: r.bottom + 6,
+          left: Math.max(8, Math.min(r.left, window.innerWidth - 272)),
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleCopyBuildInfo = async () => {
+    const text = `PulseTA v${BUILD_INFO.version} (${BUILD_INFO.commit}) · ${BUILD_INFO.mode} · built ${BUILD_INFO.builtAt}`;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    setCopiedBuildInfo(true);
+    if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedBuildInfo(false), 1800);
+  };
+
+  const buildInfoBody = (
+    <>
+      <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0">
+            <Activity className="w-4 h-4 stroke-[2.2]" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-fg leading-tight">
+              PulseTA <span className="font-mono text-fg-muted">v{BUILD_INFO.version}</span>
+            </div>
+            <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium uppercase tracking-wide bg-accent-soft text-accent border border-accent/25">
+              {isSingleFile ? 'Standalone HTML' : 'Web Server'}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setBuildInfoOpen(false)}
+          aria-label="Close build info"
+          className="p-1 rounded-lg text-fg-subtle hover:text-fg hover:bg-surface-hover shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <dl className="mt-2.5 space-y-1.5 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-fg-subtle">Version</dt>
+          <dd className="font-mono text-fg tabular-nums">v{BUILD_INFO.version}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-fg-subtle">Commit</dt>
+          <dd className="font-mono text-fg tabular-nums">{BUILD_INFO.commit}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-fg-subtle">Built</dt>
+          <dd className="font-mono text-fg tabular-nums">{builtLabel}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-fg-subtle">Bundle</dt>
+          <dd className="font-mono text-fg">{isSingleFile ? 'Single-file HTML' : 'Standard Web'}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-fg-subtle">Page</dt>
+          <dd className="font-mono text-fg truncate max-w-[160px]" title={pageHost}>{pageHost}</dd>
+        </div>
+      </dl>
+
+      <div className="mt-3 pt-2.5 border-t border-border flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleCopyBuildInfo}
+          className="flex-1 h-8 md:h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[11px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors"
+        >
+          {copiedBuildInfo ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-bull" />
+              <span className="text-bull">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5 text-fg-muted" />
+              <span>Copy build info</span>
+            </>
+          )}
+        </button>
+        <a
+          href="https://github.com/eaksu73/PulseTA"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="h-8 md:h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[11px] font-medium text-fg-muted hover:text-fg flex items-center gap-1 transition-colors shrink-0"
+          title="Open GitHub repository"
+        >
+          <span>GitHub</span>
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      </div>
+    </>
+  );
+
+  const buildInfoPopover =
+    buildInfoOpen &&
+    createPortal(
+      isMobile ? (
+        <>
+          <div
+            className="fixed inset-0 z-[120] bg-black/45 backdrop-blur-[1px]"
+            onClick={() => setBuildInfoOpen(false)}
+          />
+          <div
+            ref={buildInfoRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="PulseTA version and build information"
+            className="fixed inset-x-0 bottom-0 z-[121] rounded-t-2xl bg-surface border-t border-border-strong shadow-2xl p-4 pb-safe"
+          >
+            <div className="w-10 h-1 rounded-full bg-border-strong mx-auto mb-3" />
+            {buildInfoBody}
+          </div>
+        </>
+      ) : (
+        <div
+          ref={buildInfoRef}
+          role="dialog"
+          aria-label="PulseTA version and build information"
+          style={{ top: buildInfoPos.top, left: buildInfoPos.left }}
+          className="fixed z-[115] w-[264px] rounded-xl bg-surface border border-border-strong shadow-2xl p-3"
+        >
+          {buildInfoBody}
+        </div>
+      ),
+      document.body,
+    );
 
   const mobileSearchOverlay =
     searchOpen &&
@@ -235,9 +442,22 @@ export function TopBar({
         <header className="pt-safe shrink-0 bg-surface border-b border-border z-30">
           {/* Row 1: Brand + Search + Star + Refresh + Theme */}
           <div className="h-[44px] px-2.5 flex items-center gap-1.5">
-            <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 select-none">
-              <Activity className="w-4 h-4 stroke-[2.2]" />
-            </div>
+            <button
+              ref={brandBtnRef}
+              type="button"
+              onClick={toggleBuildInfo}
+              aria-expanded={buildInfoOpen}
+              aria-label={`PulseTA v${BUILD_INFO.version} build info`}
+              title={`PulseTA v${BUILD_INFO.version} · ${BUILD_INFO.commit}`}
+              className="flex flex-col items-center justify-center shrink-0 select-none rounded-lg px-1 py-0.5 hover:bg-surface-hover transition-colors"
+            >
+              <div className="w-6 h-6 rounded-md bg-accent/15 border border-accent/30 flex items-center justify-center text-accent">
+                <Activity className="w-3.5 h-3.5 stroke-[2.2]" />
+              </div>
+              <span className="text-[8px] font-mono text-fg-subtle leading-none mt-0.5 tabular-nums">
+                v{BUILD_INFO.version}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -342,6 +562,7 @@ export function TopBar({
           </div>
         </header>
         {mobileSearchOverlay}
+        {buildInfoPopover}
       </>
     );
   }
@@ -350,14 +571,27 @@ export function TopBar({
     <header className="h-[52px] shrink-0 flex items-center justify-between gap-3 px-3 bg-surface border-b border-border z-30">
       {/* Left: Brand + Search + Active Quote */}
       <div className="flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-1.5 shrink-0 select-none pr-1">
-          <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent">
+        <button
+          ref={brandBtnRef}
+          type="button"
+          onClick={toggleBuildInfo}
+          aria-expanded={buildInfoOpen}
+          aria-label={`PulseTA v${BUILD_INFO.version} build info`}
+          title="View version and build information"
+          className="flex items-center gap-1.5 shrink-0 select-none rounded-lg px-1.5 py-1 -ml-1.5 hover:bg-surface-hover transition-colors text-left cursor-pointer"
+        >
+          <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0">
             <Activity className="w-4 h-4 stroke-[2.2]" />
           </div>
-          <span className="font-semibold tracking-tight text-sm hidden sm:inline">
-            Pulse<span className="text-accent">TA</span>
-          </span>
-        </div>
+          <div className="hidden sm:flex flex-col leading-none">
+            <span className="font-semibold tracking-tight text-sm leading-tight">
+              Pulse<span className="text-accent">TA</span>
+            </span>
+            <span className="text-[9px] font-mono text-fg-subtle leading-tight mt-[1px] tabular-nums whitespace-nowrap">
+              v{BUILD_INFO.version} · {BUILD_INFO.commit}
+            </span>
+          </div>
+        </button>
 
         {/* Ticker Search */}
         <div ref={wrapperRef} className="relative">
@@ -557,6 +791,7 @@ export function TopBar({
           <span className="hidden md:inline">Analysis</span>
         </button>
       </div>
+      {buildInfoPopover}
     </header>
   );
 }

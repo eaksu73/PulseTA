@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { getBuildInfo } from './buildInfo.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.resolve(__dirname, 'dist-single');
@@ -77,6 +78,7 @@ export default defineConfig({
   base: './',
   define: {
     __SINGLE_FILE__: JSON.stringify(true),
+    __BUILD_INFO__: JSON.stringify(getBuildInfo(true)),
   },
   plugins: [react(), tailwindcss(), pulsetaSingleFilePlugin()],
   build: {
