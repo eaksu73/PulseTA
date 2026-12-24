@@ -1,5 +1,6 @@
 import type {
   Bar,
+  PeriodPerformance,
   PivotLevels,
   PivotMethod,
   RiskStats,
@@ -483,6 +484,76 @@ export function computeRiskStats(bars: Bar[], fiftyTwoLow: number | null, fiftyT
     periodHigh,
     periodLow,
     barCount: bars.length,
+  };
+}
+
+export function computePeriodPerformance(
+  bars: Bar[],
+  options: {
+    label: string;
+    isCustom: boolean;
+    isIntraday: boolean;
+    baselinePrice?: number | null;
+  },
+): PeriodPerformance | null {
+  if (!bars.length) return null;
+  const first = bars[0];
+  const last = bars[bars.length - 1];
+  const startPrice =
+    options.baselinePrice != null && Number.isFinite(options.baselinePrice) && options.baselinePrice > 0
+      ? options.baselinePrice
+      : first.close;
+  const endPrice = last.close;
+  const change = endPrice - startPrice;
+  const changePct = startPrice > 0 ? (change / startPrice) * 100 : 0;
+
+  let high = -Infinity;
+  let low = Infinity;
+  let peak = startPrice;
+  let maxDrawdownPct = 0;
+  let sumVol = 0;
+  const returns: number[] = [];
+
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (b.high > high) high = b.high;
+    if (b.low < low) low = b.low;
+    if (b.high > peak) peak = b.high;
+    const dd = peak > 0 ? ((b.low - peak) / peak) * 100 : 0;
+    if (dd < maxDrawdownPct) maxDrawdownPct = dd;
+    sumVol += b.volume;
+    if (i > 0 && bars[i - 1].close > 0) {
+      returns.push((b.close - bars[i - 1].close) / bars[i - 1].close);
+    }
+  }
+
+  let volatilityPct: number | null = null;
+  if (returns.length >= 2) {
+    const meanR = returns.reduce((a, b) => a + b, 0) / returns.length;
+    const varR = returns.reduce((a, r) => a + (r - meanR) * (r - meanR), 0) / (returns.length - 1);
+    const barsPerYear = options.isIntraday ? 252 * 6.5 : 252;
+    volatilityPct = Math.sqrt(varR) * Math.sqrt(barsPerYear) * 100;
+  }
+
+  const rangePositionPct =
+    high > low ? Math.max(0, Math.min(100, ((endPrice - low) / (high - low)) * 100)) : 50;
+
+  return {
+    label: options.label,
+    isCustom: options.isCustom,
+    startPrice,
+    endPrice,
+    change,
+    changePct,
+    startTime: first.time,
+    endTime: last.time,
+    barCount: bars.length,
+    high,
+    low,
+    rangePositionPct,
+    maxDrawdownPct,
+    volatilityPct,
+    avgVolume: sumVol / bars.length,
   };
 }
 

@@ -10,12 +10,14 @@ import type {
   DrawingTool,
   IndicatorDef,
   MiniQuote,
+  TimeRangeSelection,
 } from './types/market';
 import { fetchChartData, fetchMiniQuotes, generateSampleDataset } from './services/marketApi';
 import { INDICATOR_MAP, getDefaultParams } from './ta/registry';
 import { computeIndicator } from './ta/indicators';
 import { detectCandlestickPatterns } from './ta/patterns';
 import {
+  computePeriodPerformance,
   computeRiskStats,
   computeTechnicalSummary,
   computeVolumeProfile,
@@ -25,11 +27,12 @@ import { exportBarsToCsv, formatRelativeTime } from './utils/format';
 import { TopBar } from './components/TopBar';
 import { ChartToolbar } from './components/ChartToolbar';
 import { DrawingRail } from './components/DrawingRail';
+import { PeriodPerformanceBar } from './components/PeriodPerformanceBar';
 import { MainChart } from './components/MainChart';
 import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
-import { AnalysisDrawer } from './components/AnalysisDrawer';
+import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
 
 const DEFAULT_INTERVAL: Record<string, string> = {
   '1d': '5m',
@@ -63,7 +66,7 @@ function readStorage<T>(key: string, fallback: T): T {
 }
 
 export function App() {
-  const [symbol, setSymbol] = useState<string>('AAPL');
+  const [symbol, setSymbol] = useState<string>('^IXIC');
   const [range, setRange] = useState<string>('1y');
   const [interval, setIntervalState] = useState<string>('1d');
   const [chartType, setChartType] = useState<ChartType>('candlestick');
@@ -81,7 +84,10 @@ export function App() {
 
   const [showPatterns, setShowPatterns] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(() => readStorage('pulseta:drawerOpen', true));
+  const [drawerTab, setDrawerTab] = useState<AnalysisTabId>('summary');
   const [focusTime, setFocusTime] = useState<number | null>(null);
+  const [rangeSelectMode, setRangeSelectMode] = useState(false);
+  const [timeSelection, setTimeSelection] = useState<TimeRangeSelection | null>(null);
 
   const [compareSymbol, setCompareSymbol] = useState<string | null>(null);
   const [comparePayload, setComparePayload] = useState<ChartPayload | null>(null);
@@ -201,6 +207,7 @@ export function App() {
         const data = await fetchChartData(sym, rng, iv, refresh);
         if (reqId === loadReqIdRef.current) {
           setFocusTime(null);
+          setTimeSelection(null);
           setPayload(data);
         }
       } catch (err) {
@@ -331,6 +338,20 @@ export function App() {
     [bars, quote, payload?.isIntraday],
   );
 
+  // Selected timeframe performance (1D uses prior-day close baseline to match TopBar)
+  const fullPeriodPerf = useMemo(() => {
+    const labelMap: Record<string, string> = {
+      '1d': '1D', '5d': '5D', '1mo': '1M', '3mo': '3M', '6mo': '6M',
+      ytd: 'YTD', '1y': '1Y', '2y': '2Y', '5y': '5Y', '10y': '10Y', max: 'MAX',
+    };
+    return computePeriodPerformance(bars, {
+      label: labelMap[range] || range.toUpperCase(),
+      isCustom: false,
+      isIntraday: payload?.isIntraday ?? false,
+      baselinePrice: range === '1d' ? quote?.previousClose ?? null : null,
+    });
+  }, [bars, range, quote?.previousClose, payload?.isIntraday]);
+
   // Handlers
   const handleChangeRange = (nextRange: string) => {
     setRange(nextRange);
@@ -420,16 +441,21 @@ export function App() {
     return { symbol: compareSymbol, color: '#f59e0b', bars: comparePayload.bars };
   }, [compareSymbol, comparePayload]);
 
-  // Escape key returns to crosshair mode
+  // Escape key returns to crosshair mode / cancels range select / clears selection
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && activeTool !== 'cursor') {
+      if (e.key !== 'Escape') return;
+      if (activeTool !== 'cursor') {
         setActiveTool('cursor');
+      } else if (rangeSelectMode) {
+        setRangeSelectMode(false);
+      } else if (timeSelection) {
+        setTimeSelection(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeTool]);
+  }, [activeTool, rangeSelectMode, timeSelection]);
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-bg text-fg">
@@ -453,12 +479,17 @@ export function App() {
         chartType={chartType}
         activeIndicatorCount={indicators.filter((a) => a.visible).length}
         showPatterns={showPatterns}
+        rangeSelectMode={rangeSelectMode}
         compareSymbol={compareSymbol}
         onChangeRange={handleChangeRange}
         onChangeInterval={(iv) => setIntervalState(iv)}
         onChangeChartType={setChartType}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onTogglePatterns={() => setShowPatterns((v) => !v)}
+        onToggleRangeSelect={() => {
+          setActiveTool('cursor');
+          setRangeSelectMode((v) => !v);
+        }}
         onSetCompare={(s) => setCompareSymbol(s)}
         onExportCsv={() => bars.length && exportBarsToCsv(symbol, range, interval, bars)}
         onResetView={() => setResetSignal((n) => n + 1)}
@@ -470,7 +501,10 @@ export function App() {
           activeTool={activeTool}
           magnet={magnet}
           drawingCount={currentDrawings.length}
-          onSelectTool={setActiveTool}
+          onSelectTool={(t) => {
+            setRangeSelectMode(false);
+            setActiveTool(t);
+          }}
           onToggleMagnet={() => setMagnet((m) => !m)}
           onUndo={handleUndoDrawing}
           onClearAll={handleClearDrawings}
@@ -478,6 +512,20 @@ export function App() {
 
         {/* Charts Column */}
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden relative">
+          <PeriodPerformanceBar
+            performance={fullPeriodPerf}
+            hasSelection={Boolean(timeSelection)}
+            currency={quote?.currency || 'USD'}
+            priceHint={quote?.priceHint ?? 2}
+            intraday={payload?.isIntraday ?? false}
+            loading={loading}
+            rangeSelectMode={rangeSelectMode}
+            onClearSelection={() => setTimeSelection(null)}
+            onOpenStats={() => {
+              setDrawerOpen(true);
+              setDrawerTab('stats');
+            }}
+          />
           {/* Error Banner */}
           {error && (
             <div className="absolute top-3 right-20 z-30 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-bear/15 border border-bear/40 text-xs backdrop-blur-md shadow-lg">
@@ -528,10 +576,14 @@ export function App() {
                 volumeProfile={volumeProfile}
                 compare={compareSeries}
                 activeTool={activeTool}
+                rangeSelectMode={rangeSelectMode}
+                timeSelection={timeSelection}
                 magnet={magnet}
                 drawings={currentDrawings}
                 onAddDrawing={handleAddDrawing}
                 onToolComplete={() => setActiveTool('cursor')}
+                onTimeSelectionChange={setTimeSelection}
+                onRangeSelectComplete={() => setRangeSelectMode(false)}
                 onConfigureIndicator={(uid) => setEditingUid(uid)}
                 onRemoveIndicator={handleRemoveIndicator}
                 onClearCompare={() => setCompareSymbol(null)}
@@ -580,6 +632,8 @@ export function App() {
 
         <AnalysisDrawer
           open={drawerOpen}
+          activeTab={drawerTab}
+          onTabChange={setDrawerTab}
           quote={quote}
           bars={bars}
           summary={summary}

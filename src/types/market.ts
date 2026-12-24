@@ -254,3 +254,26 @@ export interface VolumeProfileBucket {
   isPoc: boolean;
   inValueArea: boolean;
 }
+
+export interface TimeRangeSelection {
+  startTime: number;
+  endTime: number;
+}
+
+export interface PeriodPerformance {
+  label: string;
+  isCustom: boolean;
+  startPrice: number;
+  endPrice: number;
+  change: number;
+  changePct: number;
+  startTime: number;
+  endTime: number;
+  barCount: number;
+  high: number;
+  low: number;
+  rangePositionPct: number;
+  maxDrawdownPct: number;
+  volatilityPct: number | null;
+  avgVolume: number;
+}

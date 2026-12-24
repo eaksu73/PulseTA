@@ -14,8 +14,12 @@ import { computePivotLevels } from '../ta/analysis';
 import type { Bar } from '../types/market';
 import { formatPercent, formatPrice, formatVolume } from '../utils/format';
 
+export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'watchlist';
+
 interface AnalysisDrawerProps {
   open: boolean;
+  activeTab?: AnalysisTabId;
+  onTabChange?: (tab: AnalysisTabId) => void;
   quote: QuoteMeta | null;
   bars: Bar[];
   summary: TechnicalSummary | null;
@@ -30,7 +34,7 @@ interface AnalysisDrawerProps {
   onRemoveWatch: (symbol: string) => void;
 }
 
-type TabId = 'summary' | 'signals' | 'stats' | 'watchlist';
+type TabId = AnalysisTabId;
 
 function ratingColor(rating: TechnicalSummary['rating']): string {
   switch (rating) {
@@ -122,6 +126,8 @@ function MiniSparkline({ data, positive }: { data: number[]; positive: boolean }
 
 export function AnalysisDrawer({
   open,
+  activeTab,
+  onTabChange,
   quote,
   bars,
   summary,
@@ -135,7 +141,12 @@ export function AnalysisDrawer({
   onSelectSymbol,
   onRemoveWatch,
 }: AnalysisDrawerProps) {
-  const [tab, setTab] = useState<TabId>('summary');
+  const [internalTab, setInternalTab] = useState<TabId>('summary');
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: TabId) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [pivotMethod, setPivotMethod] = useState<PivotMethod>('standard');
   const [signalFilter, setSignalFilter] = useState<'all' | 'oscillator' | 'ma'>('all');
 

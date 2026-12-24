@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
-import type { Bar, DrawingObject, DrawingPoint, DrawingTool, VolumeProfileBucket } from '../types/market';
-import { formatPrice } from '../utils/format';
+import type {
+  Bar,
+  DrawingObject,
+  DrawingPoint,
+  DrawingTool,
+  TimeRangeSelection,
+  VolumeProfileBucket,
+} from '../types/market';
+import { formatPercent, formatPrice, formatShortTime, formatSignedPrice } from '../utils/format';
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
@@ -9,13 +16,18 @@ interface DrawingOverlayProps {
   isAlive: () => boolean;
   bars: Bar[];
   activeTool: DrawingTool;
+  rangeSelectMode: boolean;
+  timeSelection: TimeRangeSelection | null;
   magnet: boolean;
   drawings: DrawingObject[];
   volumeProfile: VolumeProfileBucket[] | null;
   theme: 'dark' | 'light';
   priceHint: number;
+  intraday: boolean;
   onAddDrawing: (d: DrawingObject) => void;
   onToolComplete: () => void;
+  onTimeSelectionChange: (sel: TimeRangeSelection | null) => void;
+  onRangeSelectComplete: () => void;
 }
 
 const FIB_LEVELS = [
@@ -63,18 +75,47 @@ export function DrawingOverlay({
   isAlive,
   bars,
   activeTool,
+  rangeSelectMode,
+  timeSelection,
   magnet,
   drawings,
   volumeProfile,
   theme,
   priceHint,
+  intraday,
   onAddDrawing,
   onToolComplete,
+  onTimeSelectionChange,
+  onRangeSelectComplete,
 }: DrawingOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
   const [hoverPoint, setHoverPoint] = useState<DrawingPoint | null>(null);
+  const [shiftDown, setShiftDown] = useState(false);
+  const dragStartTimeRef = useRef<number | null>(null);
+  const [isDraggingRange, setIsDraggingRange] = useState(false);
   const rafRef = useRef<number | null>(null);
+
+  // Track Shift key so Shift+Drag works anytime in cursor mode
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftDown(true);
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftDown(false);
+    };
+    const onBlur = () => setShiftDown(false);
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  const canDragRange = activeTool === 'cursor' && (rangeSelectMode || shiftDown || isDraggingRange);
 
   // Clear draft points when changing tool
   useEffect(() => {
@@ -138,7 +179,7 @@ export function DrawingOverlay({
     return { time: bar.time, price };
   };
 
-  const findBarIndex = (time: number): number => {
+    const findBarIndex = (time: number): number => {
     let lo = 0, hi = bars.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
@@ -146,6 +187,14 @@ export function DrawingOverlay({
       else hi = mid;
     }
     return lo;
+  };
+
+  const xToBarTime = (x: number): number | null => {
+    if (!chart || bars.length === 0) return null;
+    const logical = chart.timeScale().coordinateToLogical(x);
+    if (logical == null || !Number.isFinite(logical)) return null;
+    const idx = Math.max(0, Math.min(bars.length - 1, Math.round(logical)));
+    return bars[idx].time;
   };
 
   // Render drawings + volume profile
@@ -220,6 +269,115 @@ export function DrawingOverlay({
           ctx.font = '600 10px Inter, sans-serif';
           ctx.fillText(`POC ${formatPrice(b.priceMid, priceHint)}`, 8, y + barH / 2 - 4);
         }
+      }
+    }
+
+    // 1.5 Manual Time Range Selection Highlight Band
+    if (timeSelection && bars.length >= 2) {
+      const sTime = Math.min(timeSelection.startTime, timeSelection.endTime);
+      const eTime = Math.max(timeSelection.startTime, timeSelection.endTime);
+      const i1 = findBarIndex(sTime);
+      const i2 = findBarIndex(eTime);
+      const startBar = bars[i1];
+      const endBar = bars[i2];
+      const x1 = chart.timeScale().timeToCoordinate(startBar.time as Time);
+      const x2 = chart.timeScale().timeToCoordinate(endBar.time as Time);
+      if (x1 != null && x2 != null) {
+        const left = Math.min(x1, x2);
+        const right = Math.max(x1, x2);
+        const width = Math.max(2, right - left);
+        const diff = endBar.close - startBar.close;
+        const pct = startBar.close > 0 ? (diff / startBar.close) * 100 : 0;
+        const isFlat = Math.abs(pct) < 0.005;
+        const isUp = pct > 0;
+        const lineCol = isFlat ? '#94a3b8' : isUp ? (theme === 'dark' ? '#22c55e' : '#16a34a') : (theme === 'dark' ? '#ef4444' : '#dc2626');
+        const fillCol = isFlat
+          ? 'rgba(148, 163, 184, 0.11)'
+          : isUp
+            ? 'rgba(34, 197, 94, 0.11)'
+            : 'rgba(239, 68, 68, 0.11)';
+
+        ctx.save();
+        ctx.fillStyle = fillCol;
+        ctx.fillRect(left, 0, width, plotH);
+
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(left, 0);
+        ctx.lineTo(left, plotH);
+        ctx.moveTo(right, 0);
+        ctx.lineTo(right, plotH);
+        ctx.stroke();
+
+        // Guide line connecting start close -> end close
+        const y1 = series.priceToCoordinate(startBar.close);
+        const y2 = series.priceToCoordinate(endBar.close);
+        if (y1 != null && y2 != null) {
+          ctx.setLineDash([2, 3]);
+          ctx.globalAlpha = 0.7;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+
+          ctx.setLineDash([]);
+          for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
+            ctx.fillStyle = theme === 'dark' ? '#0b0e14' : '#ffffff';
+            ctx.strokeStyle = lineCol;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        // Floating range summary card placed cleanly below the top OHLCV/overlay legend
+        const barCount = Math.abs(i2 - i1) + 1;
+        const sliceBars = bars.slice(Math.min(i1, i2), Math.max(i1, i2) + 1);
+        let rangeLow = Infinity;
+        let rangeHigh = -Infinity;
+        for (const sb of sliceBars) {
+          if (sb.low < rangeLow) rangeLow = sb.low;
+          if (sb.high > rangeHigh) rangeHigh = sb.high;
+        }
+        const arrow = isFlat ? '' : isUp ? '▲ ' : '▼ ';
+        const line1 = `${arrow}${formatPercent(pct)}   ${formatSignedPrice(diff, priceHint)}`;
+        const line2 = `${formatShortTime(startBar.time, intraday)} → ${formatShortTime(endBar.time, intraday)} · ${barCount} ${barCount === 1 ? 'bar' : 'bars'}`;
+        const line3 = `L ${formatPrice(rangeLow, priceHint)} – H ${formatPrice(rangeHigh, priceHint)}`;
+
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        const w1 = ctx.measureText(line1).width;
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        const w2 = ctx.measureText(line2).width;
+        const w3 = ctx.measureText(line3).width;
+        const cardW = Math.max(w1, w2, w3) + 20;
+        const cardH = 54;
+        const px = Math.max(6, Math.min(plotW - cardW - 6, left + width / 2 - cardW / 2));
+        const py = Math.max(8, Math.min(plotH - cardH - 8, 86));
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = theme === 'dark' ? 'rgba(17, 22, 32, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.roundRect(px, py, cardW, cardH, 7);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = lineCol;
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText(line1, px + 10, py + 18);
+        ctx.fillStyle = theme === 'dark' ? '#cbd5e1' : '#334155';
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.fillText(line2, px + 10, py + 33);
+        ctx.fillStyle = theme === 'dark' ? '#94a3b8' : '#64748b';
+        ctx.fillText(line3, px + 10, py + 46);
+        ctx.restore();
       }
     }
 
@@ -472,7 +630,47 @@ export function DrawingOverlay({
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, theme, priceHint, activeTool]);
+  }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, timeSelection, theme, priceHint, intraday, activeTool]);
+
+  // Drag listeners for manual time-range selection (window-scoped so mouseup outside canvas works)
+  useEffect(() => {
+    if (!isDraggingRange) return;
+    const onMove = (e: MouseEvent) => {
+      const canvas = canvasRef.current;
+      if (!canvas || dragStartTimeRef.current == null) return;
+      const rect = canvas.getBoundingClientRect();
+      const t = xToBarTime(e.clientX - rect.left);
+      if (t == null) return;
+      onTimeSelectionChange({
+        startTime: Math.min(dragStartTimeRef.current, t),
+        endTime: Math.max(dragStartTimeRef.current, t),
+      });
+    };
+    const onUp = () => {
+      dragStartTimeRef.current = null;
+      setIsDraggingRange(false);
+      onRangeSelectComplete();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDraggingRange, chart, bars]);
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 || !canDragRange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const t = xToBarTime(e.clientX - rect.left);
+    if (t == null) return;
+    dragStartTimeRef.current = t;
+    setIsDraggingRange(true);
+    onTimeSelectionChange({ startTime: t, endTime: t });
+  };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (activeTool === 'cursor') return;
@@ -506,11 +704,16 @@ export function DrawingOverlay({
   return (
     <canvas
       ref={canvasRef}
+      onMouseDown={handleMouseDown}
       onClick={handleClick}
       onMouseMove={handleMove}
       onMouseLeave={() => setHoverPoint(null)}
       className={`absolute inset-0 z-10 ${
-        activeTool === 'cursor' ? 'pointer-events-none' : 'cursor-crosshair pointer-events-auto'
+        activeTool !== 'cursor'
+          ? 'cursor-crosshair pointer-events-auto'
+          : canDragRange
+            ? 'cursor-col-resize pointer-events-auto'
+            : 'pointer-events-none'
       }`}
     />
   );

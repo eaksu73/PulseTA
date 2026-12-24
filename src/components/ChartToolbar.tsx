@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  CalendarRange,
   CandlestickChart,
   Check,
   ChevronDown,
@@ -19,12 +20,14 @@ interface ChartToolbarProps {
   chartType: ChartType;
   activeIndicatorCount: number;
   showPatterns: boolean;
+  rangeSelectMode: boolean;
   compareSymbol: string | null;
   onChangeRange: (range: string) => void;
   onChangeInterval: (interval: string) => void;
   onChangeChartType: (type: ChartType) => void;
   onOpenIndicators: () => void;
   onTogglePatterns: () => void;
+  onToggleRangeSelect: () => void;
   onSetCompare: (symbol: string | null) => void;
   onExportCsv: () => void;
   onResetView: () => void;
@@ -75,12 +78,14 @@ export function ChartToolbar({
   chartType,
   activeIndicatorCount,
   showPatterns,
+  rangeSelectMode,
   compareSymbol,
   onChangeRange,
   onChangeInterval,
   onChangeChartType,
   onOpenIndicators,
   onTogglePatterns,
+  onToggleRangeSelect,
   onSetCompare,
   onExportCsv,
   onResetView,
@@ -253,6 +258,21 @@ export function ChartToolbar({
         >
           <Sparkles className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Patterns</span>
+        </button>
+
+        {/* Manual Range Select Toggle */}
+        <button
+          type="button"
+          onClick={onToggleRangeSelect}
+          className={`h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-medium border transition-colors ${
+            rangeSelectMode
+              ? 'bg-accent text-white border-accent shadow-xs'
+              : 'bg-surface-2 border-border text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+          title="Drag across the chart to measure % change (or hold Shift + Drag anytime)"
+        >
+          <CalendarRange className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Range</span>
         </button>
 
         {/* Compare Overlay */}

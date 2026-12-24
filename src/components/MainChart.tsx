@@ -26,6 +26,7 @@ import type {
   DrawingObject,
   DrawingTool,
   PatternMatch,
+  TimeRangeSelection,
   VolumeProfileBucket,
 } from '../types/market';
 import { toHeikinAshi } from '../ta/math';
@@ -54,10 +55,14 @@ interface MainChartProps {
   volumeProfile: VolumeProfileBucket[] | null;
   compare: CompareSeriesData | null;
   activeTool: DrawingTool;
+  rangeSelectMode: boolean;
+  timeSelection: TimeRangeSelection | null;
   magnet: boolean;
   drawings: DrawingObject[];
   onAddDrawing: (d: DrawingObject) => void;
   onToolComplete: () => void;
+  onTimeSelectionChange: (sel: TimeRangeSelection | null) => void;
+  onRangeSelectComplete: () => void;
   onConfigureIndicator: (uid: string) => void;
   onRemoveIndicator: (uid: string) => void;
   onClearCompare: () => void;
@@ -94,10 +99,14 @@ export function MainChart({
   volumeProfile,
   compare,
   activeTool,
+  rangeSelectMode,
+  timeSelection,
   magnet,
   drawings,
   onAddDrawing,
   onToolComplete,
+  onTimeSelectionChange,
+  onRangeSelectComplete,
   onConfigureIndicator,
   onRemoveIndicator,
   onClearCompare,
@@ -426,6 +435,19 @@ export function MainChart({
     }
   }, [showTimeAxis, chartState.chart]);
 
+  // Disable chart drag-panning temporarily while in explicit Range Select mode
+  useEffect(() => {
+    const chart = chartState.chart;
+    if (!chart || aliveChartRef.current !== chart) return;
+    try {
+      chart.applyOptions({
+        handleScroll: { pressedMouseMove: !rangeSelectMode },
+      });
+    } catch {
+      // ignore if chart already disposed
+    }
+  }, [rangeSelectMode, chartState.chart]);
+
   // Reset / Fit view trigger
   useEffect(() => {
     if (resetSignal > 0 && chartState.chart) {
@@ -551,13 +573,18 @@ export function MainChart({
         isAlive={isAlive}
         bars={bars}
         activeTool={activeTool}
+        rangeSelectMode={rangeSelectMode}
+        timeSelection={timeSelection}
         magnet={magnet}
         drawings={drawings}
         volumeProfile={volumeProfile}
         theme={theme}
         priceHint={priceHint}
+        intraday={intraday}
         onAddDrawing={onAddDrawing}
         onToolComplete={onToolComplete}
+        onTimeSelectionChange={onTimeSelectionChange}
+        onRangeSelectComplete={onRangeSelectComplete}
       />
     </div>
   );
