@@ -2,6 +2,8 @@
 
 **PulseTA** is a web-based stock technical analysis workspace built with React 19, TypeScript, Tailwind CSS v4, and TradingView's `lightweight-charts` v5. It pairs multi-pane interactive charting with 44 built-in indicators, automated signal analysis, drawing tools, and educational tooltips—and runs either with its built-in Node.js market data proxy or as a standalone single-file HTML bundle (`dist-single/pulseta.html`) with no backend required.
 
+> **Live Demo (Standalone Single-File App):** https://eaksu73.github.io/PulseTA/ ([direct `pulseta.html`](https://eaksu73.github.io/PulseTA/pulseta.html)) — auto-deployed via GitHub Pages from `dist-single/pulseta.html`.
+
 ---
 
 ## Features
@@ -111,6 +113,8 @@ No API keys are required. Both **Server Mode** (`server/marketApi.mjs`, serving 
 ## Project Structure
 
 ```text
+.github/workflows/
+  pages.yml                # GitHub Actions workflow deploying dist-single/pulseta.html to Pages
 vite.config.single.ts      # Single-file HTML build config (inlines CSS + IIFE JS, keeps Google Fonts)
 server/
   index.mjs                # Standalone Node HTTP server serving dist/ and /api/*
