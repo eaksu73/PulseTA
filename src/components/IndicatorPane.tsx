@@ -46,6 +46,92 @@ function mapLineStyle(s?: 'solid' | 'dashed' | 'dotted'): LineStyle {
   return LineStyle.Solid;
 }
 
+function formatAxisTick(price: number, isVolumeScale: boolean): string {
+  if (!Number.isFinite(price)) return '';
+  if (isVolumeScale) return formatVolume(price);
+  const v = Math.abs(price) < 1e-9 ? 0 : price;
+  return v.toFixed(2);
+}
+
+function lastFiniteAtOrBefore(values: (number | null)[], maxIdx: number): number | null {
+  const start = Math.min(values.length - 1, maxIdx);
+  for (let i = start; i >= 0; i--) {
+    const v = values[i];
+    if (v != null && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+function resolveBadgeCoords(
+  rawCoords: number[],
+  scaleHeight: number,
+  centerY: number,
+  badgeHeight: number,
+): number[] {
+  const halfH = badgeHeight / 2;
+  const items: { raw: number; y: number }[] = [];
+  for (const c of rawCoords) {
+    if (c > -halfH && c < scaleHeight + halfH) {
+      let y = c;
+      if (y < halfH) y = halfH;
+      else if (y > scaleHeight - halfH) y = scaleHeight - halfH;
+      items.push({ raw: c, y });
+    }
+  }
+  if (items.length === 0) return [];
+
+  const top = items.filter((item) => item.raw <= centerY).sort((a, b) => b.raw - a.raw);
+  const bottom = items.filter((item) => item.raw > centerY).sort((a, b) => a.raw - b.raw);
+  if (top.length > 0 && bottom.length > 0) {
+    bottom.push(top[0]);
+    bottom.sort((a, b) => a.raw - b.raw);
+  }
+
+  const recalculate = (list: { raw: number; y: number }[], direction: 1 | -1) => {
+    if (list.length < 2) return;
+    let currentGroupStart = 0;
+    let spaceBeforeCurrentGroup =
+      direction === 1
+        ? scaleHeight - (list[0].y + halfH)
+        : list[0].y - halfH;
+    spaceBeforeCurrentGroup = Math.max(0, spaceBeforeCurrentGroup);
+
+    for (let i = 1; i < list.length; i++) {
+      const item = list[i];
+      const prev = list[i - 1];
+      const overlap =
+        direction === 1
+          ? item.y > prev.y - badgeHeight
+          : item.y < prev.y + badgeHeight;
+      if (overlap) {
+        const nextY = prev.y - badgeHeight * direction;
+        item.y = nextY;
+        const edgePoint = nextY - direction * halfH;
+        const outOfViewport = direction === 1 ? edgePoint < 0 : edgePoint > scaleHeight;
+        if (outOfViewport && spaceBeforeCurrentGroup > 0) {
+          const desiredGroupShift = direction === 1 ? -1 - edgePoint : edgePoint - scaleHeight;
+          const possibleShift = Math.min(desiredGroupShift, spaceBeforeCurrentGroup);
+          for (let k = currentGroupStart; k < list.length; k++) {
+            list[k].y += direction * possibleShift;
+          }
+          spaceBeforeCurrentGroup -= possibleShift;
+        }
+      } else {
+        currentGroupStart = i;
+        spaceBeforeCurrentGroup =
+          direction === 1
+            ? prev.y - badgeHeight - item.y
+            : item.y - (prev.y + badgeHeight);
+      }
+    }
+  };
+
+  recalculate(top, 1);
+  recalculate(bottom, -1);
+
+  return items.map((item) => item.y);
+}
+
 export function IndicatorPane({
   datasetKey,
   indicator,
@@ -74,6 +160,7 @@ export function IndicatorPane({
   const suppressRangeSyncRef = useRef<boolean>(false);
   const indicatorRef = useRef(indicator);
   indicatorRef.current = indicator;
+  const lastTickBarIdxRef = useRef<number>(-1);
 
   const onLogicalRangeChangeRef = useRef(onLogicalRangeChange);
   const onHoverTimeRef = useRef(onHoverTime);
@@ -84,7 +171,13 @@ export function IndicatorPane({
 
   const [legendValues, setLegendValues] = useState<{ label: string; value: string; color: string }[]>([]);
   const headerHeight = 24;
-  const plotHeight = Math.max(76, height - headerHeight);
+  const timeAxisReserve = showTimeAxis ? 26 : 0;
+  const totalHeight = height + timeAxisReserve;
+  const plotHeight = Math.max(76, height - headerHeight) + timeAxisReserve;
+  const plotHeightRef = useRef<number>(plotHeight);
+  plotHeightRef.current = plotHeight;
+  const showTimeAxisRef = useRef<boolean>(showTimeAxis);
+  showTimeAxisRef.current = showTimeAxis;
 
   const isVolumeScale =
     indicator.def.id === 'volume' ||
@@ -136,7 +229,59 @@ export function IndicatorPane({
       rightPriceScale: {
         minimumWidth: 68,
         borderColor: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.10)',
-        scaleMargins: { top: 0.18, bottom: 0.22 },
+        alignLabels: true,
+        entireTextOnly: true,
+        tickMarkDensity: 2.8,
+        scaleMargins: { top: 0.16, bottom: 0.18 },
+      },
+      localization: {
+        tickmarksPriceFormatter: (prices: readonly number[]) => {
+          const curChart = chartRef.current;
+          const ind = indicatorRef.current;
+          const primaryPlot = ind.plots[0];
+          const primarySeries = primaryPlot ? seriesMapRef.current.get(primaryPlot.key)?.series ?? null : null;
+          if (!aliveRef.current || !curChart || !primarySeries) {
+            return prices.map((p) => formatAxisTick(p, isVolumeScale));
+          }
+          const range = curChart.timeScale().getVisibleLogicalRange();
+          const maxLen = primaryPlot.values.length;
+          const rightIdx =
+            range && Number.isFinite(range.to)
+              ? Math.max(0, Math.min(maxLen - 1, Math.floor(range.to)))
+              : maxLen - 1;
+
+          const hasLine = ind.plots.some((pl) => pl.kind !== 'histogram');
+          const rawBadgeYs: number[] = [];
+          for (const pl of ind.plots) {
+            const hasBadge = pl.kind !== 'histogram' || !hasLine;
+            if (!hasBadge) continue;
+            const v = lastFiniteAtOrBefore(pl.values, rightIdx);
+            if (v == null) continue;
+            const y = primarySeries.priceToCoordinate(v);
+            if (y != null && Number.isFinite(y)) rawBadgeYs.push(y);
+          }
+
+          if (rawBadgeYs.length === 0) {
+            return prices.map((p) => formatAxisTick(p, isVolumeScale));
+          }
+
+          const scaleHeight = Math.max(40, plotHeightRef.current - (showTimeAxisRef.current ? 26 : 0));
+          const firstVal = lastFiniteAtOrBefore(primaryPlot.values, rightIdx);
+          const firstY = firstVal != null ? primarySeries.priceToCoordinate(firstVal) : null;
+          const centerY = firstY != null && Number.isFinite(firstY) ? firstY : scaleHeight / 2;
+          const badgeYs = resolveBadgeCoords(rawBadgeYs, scaleHeight, centerY, 15);
+          const minClearance = 14.5;
+
+          return prices.map((p) => {
+            const tickY = primarySeries.priceToCoordinate(p);
+            if (tickY != null && Number.isFinite(tickY)) {
+              for (const by of badgeYs) {
+                if (Math.abs(tickY - by) < minClearance) return '';
+              }
+            }
+            return formatAxisTick(p, isVolumeScale);
+          });
+        },
       },
       timeScale: {
         visible: showTimeAxis,
@@ -160,6 +305,16 @@ export function IndicatorPane({
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       if (!disposed && aliveRef.current && !suppressRangeSyncRef.current) {
         onLogicalRangeChangeRef.current(indicator.uid, range, currentDatasetKeyRef.current);
+      }
+      if (!disposed && aliveRef.current && range && Number.isFinite(range.to)) {
+        const maxLen = indicatorRef.current.plots[0]?.values.length ?? 0;
+        if (maxLen > 0) {
+          const rightIdx = Math.max(0, Math.min(maxLen - 1, Math.floor(range.to)));
+          if (rightIdx !== lastTickBarIdxRef.current) {
+            lastTickBarIdxRef.current = rightIdx;
+            try { chart.priceScale('right').applyOptions({}); } catch { /* ignore */ }
+          }
+        }
       }
     });
 
@@ -317,6 +472,8 @@ export function IndicatorPane({
 
       lastDatasetKeyRef.current = datasetKey;
       lastFirstTimeRef.current = bars[0].time;
+      lastTickBarIdxRef.current = -1;
+      try { chart.priceScale('right').applyOptions({}); } catch { /* ignore */ }
     } finally {
       suppressRangeSyncRef.current = false;
     }
@@ -346,7 +503,7 @@ export function IndicatorPane({
   }, [plotHeight, showTimeAxis]);
 
   return (
-    <div className="flex flex-col border-t border-border bg-bg shrink-0" style={{ height }}>
+    <div className="flex flex-col border-t border-border bg-bg shrink-0" style={{ height: totalHeight }}>
       <div
         className="flex items-center justify-between gap-2 px-2.5 bg-surface/50 border-b border-border/60 shrink-0"
         style={{ height: headerHeight }}
