@@ -21,3 +21,4 @@ export declare function computeHasMoreLeft(
 ): boolean;
 export declare function normalizeYahooSearch(json: unknown): SearchResult[];
 export declare function normalizeYahooMiniQuote(json: unknown, symbol: string): MiniQuote;
+export declare function normalizeYahooTrending(json: unknown, limit?: number): string[];

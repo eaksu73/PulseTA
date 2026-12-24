@@ -13,6 +13,7 @@ import {
   normalizeYahooChart,
   normalizeYahooMiniQuote,
   normalizeYahooSearch,
+  normalizeYahooTrending,
   sanitizeSymbol,
 } from '../src/services/yahooCore.mjs';
 
@@ -305,6 +306,25 @@ async function handleQuotes(url, res) {
   return sendJson(res, 200, { quotes: results });
 }
 
+async function handleTrending(res) {
+  const cacheKey = 'trending:US';
+  const cached = getCache(cacheKey);
+  if (cached) return sendJson(res, 200, cached);
+
+  try {
+    const json = await fetchJsonWithFailover([
+      'https://query1.finance.yahoo.com/v1/finance/trending/US?count=10',
+      'https://query2.finance.yahoo.com/v1/finance/trending/US?count=10',
+    ]);
+    const symbols = normalizeYahooTrending(json, 10);
+    const payload = { symbols, source: 'Yahoo Finance', fetchedAt: Date.now() };
+    setCache(cacheKey, payload, 600_000);
+    return sendJson(res, 200, payload);
+  } catch (err) {
+    return sendJson(res, 502, { error: err?.message || 'Trending lookup failed', symbols: [] });
+  }
+}
+
 export function createMarketDataMiddleware() {
   return async (req, res, next) => {
     try {
@@ -314,6 +334,7 @@ export function createMarketDataMiddleware() {
       const url = new URL(rawUrl, 'http://localhost');
       if (url.pathname === '/api/chart') return await handleChart(url, res);
       if (url.pathname === '/api/search') return await handleSearch(url, res);
+      if (url.pathname === '/api/trending') return await handleTrending(res);
       if (url.pathname === '/api/quotes') return await handleQuotes(url, res);
       if (url.pathname === '/api/health') {
         return sendJson(res, 200, { ok: true, cacheEntries: cache.size, time: Date.now() });

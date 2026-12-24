@@ -13,6 +13,7 @@ import {
   normalizeYahooChart,
   normalizeYahooMiniQuote,
   normalizeYahooSearch,
+  normalizeYahooTrending,
   sanitizeSymbol,
 } from './yahooCore.mjs';
 
@@ -187,6 +188,13 @@ const isSearchPayload = (json: unknown): boolean =>
   json !== null &&
   Array.isArray((json as { quotes?: unknown }).quotes);
 
+const isTrendingPayload = (json: unknown): boolean =>
+  typeof json === 'object' &&
+  json !== null &&
+  Array.isArray(
+    (json as { finance?: { result?: Array<{ quotes?: unknown }> } }).finance?.result?.[0]?.quotes,
+  );
+
 export async function fetchChartDataBrowser(
   rawSymbol: string,
   rawRange: string,
@@ -309,6 +317,27 @@ export async function searchSymbolsBrowser(query: string): Promise<SearchResult[
     const quotes = normalizeYahooSearch(json);
     setCache(cacheKey, quotes, 600_000);
     return quotes;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchTrendingSymbolsBrowser(): Promise<string[]> {
+  const cacheKey = 'trending:US';
+  const cached = getCache<string[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const json = await fetchJsonViaProxies(
+      [
+        'https://query1.finance.yahoo.com/v1/finance/trending/US?count=10',
+        'https://query2.finance.yahoo.com/v1/finance/trending/US?count=10',
+      ],
+      isTrendingPayload,
+    );
+    const symbols = normalizeYahooTrending(json, 10);
+    if (symbols.length > 0) setCache(cacheKey, symbols, 600_000);
+    return symbols;
   } catch {
     return [];
   }

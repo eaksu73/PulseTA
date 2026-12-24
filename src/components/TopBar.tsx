@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Moon,
@@ -11,10 +12,11 @@ import {
   Search,
   Star,
   Sun,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import type { QuoteMeta, SearchResult } from '../types/market';
-import { searchSymbols } from '../services/marketApi';
+import { fetchTrendingSymbols, searchSymbols } from '../services/marketApi';
 import { currencySymbol, formatPercent, formatPrice, formatSignedPrice, formatVolume } from '../utils/format';
 
 interface TopBarProps {
@@ -36,7 +38,42 @@ interface TopBarProps {
   onRefresh: () => void;
 }
 
-const QUICK_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SPY', 'BTC-USD', 'EURUSD=X'];
+const FALLBACK_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SPY', 'BTC-USD', 'EURUSD=X'];
+const RECENT_STORAGE_KEY = 'pulseta:recentSearches';
+const MAX_RECENT_SEARCHES = 8;
+
+function readRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      const sym = String(item || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9.\-^=]/g, '')
+        .slice(0, 20);
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      out.push(sym);
+      if (out.length >= MAX_RECENT_SEARCHES) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentSearches(list: string[]): void {
+  try {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors in restricted file:// or private browsing contexts
+  }
+}
 
 const BUILD_INFO: BuildInfo =
   typeof __BUILD_INFO__ !== 'undefined'
@@ -72,6 +109,9 @@ export function TopBar({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(readRecentSearches);
+  const [trendingSymbols, setTrendingSymbols] = useState<string[]>([]);
+  const [loadingTrending, setLoadingTrending] = useState(false);
   const [buildInfoOpen, setBuildInfoOpen] = useState(false);
   const [buildInfoPos, setBuildInfoPos] = useState<{ top: number; left: number }>({ top: 56, left: 12 });
   const [copiedBuildInfo, setCopiedBuildInfo] = useState(false);
@@ -80,6 +120,7 @@ export function TopBar({
   const brandBtnRef = useRef<HTMLButtonElement | null>(null);
   const buildInfoRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const trendingFetchedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -162,12 +203,162 @@ export function TopBar({
     return () => window.clearTimeout(timer);
   }, [query, searchOpen]);
 
+  // Lazy-fetch live Yahoo trending tickers the first time search opens
+  useEffect(() => {
+    if (!searchOpen || trendingFetchedRef.current) return;
+    let cancelled = false;
+    setLoadingTrending(true);
+    fetchTrendingSymbols()
+      .then((list) => {
+        if (cancelled) return;
+        if (list.length > 0) {
+          trendingFetchedRef.current = true;
+          setTrendingSymbols(list);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTrending(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchOpen]);
+
   const handlePick = (sym: string) => {
     const clean = sym.trim().toUpperCase();
     if (!clean) return;
+    setRecentSearches((prev) => {
+      const next = [clean, ...prev.filter((s) => s !== clean)].slice(0, MAX_RECENT_SEARCHES);
+      writeRecentSearches(next);
+      return next;
+    });
     setSearchOpen(false);
     setQuery('');
     onSelectSymbol(clean);
+  };
+
+  const handleRemoveRecent = (sym: string) => {
+    setRecentSearches((prev) => {
+      const next = prev.filter((s) => s !== sym);
+      writeRecentSearches(next);
+      return next;
+    });
+  };
+
+  const handleClearRecent = () => {
+    setRecentSearches([]);
+    writeRecentSearches([]);
+  };
+
+  const renderEmptySearchPanel = (mobileLayout: boolean) => {
+    const hasRecent = recentSearches.length > 0;
+    const showOfflineFallback =
+      !loadingTrending && trendingSymbols.length === 0 && !hasRecent;
+    const popularList = trendingSymbols.length > 0 ? trendingSymbols : showOfflineFallback ? FALLBACK_TICKERS : [];
+    const showPopularSection = loadingTrending || popularList.length > 0;
+
+    return (
+      <div className={mobileLayout ? 'space-y-4' : 'p-2 space-y-3'}>
+        {hasRecent && (
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+              <div
+                className={`flex items-center gap-1.5 font-semibold uppercase tracking-wider text-fg-subtle ${
+                  mobileLayout ? 'text-[11px]' : 'text-[10px]'
+                }`}
+              >
+                <Clock className={mobileLayout ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+                <span>Recent</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearRecent}
+                className={`font-medium text-fg-subtle hover:text-fg transition-colors ${
+                  mobileLayout ? 'text-xs px-1.5 py-0.5' : 'text-[10px]'
+                }`}
+              >
+                Clear
+              </button>
+            </div>
+            <div className={`flex flex-wrap ${mobileLayout ? 'gap-2' : 'gap-1.5'}`}>
+              {recentSearches.map((t) => (
+                <div
+                  key={t}
+                  className={`inline-flex items-center rounded-lg bg-surface-2 hover:bg-surface-hover border border-border transition-colors overflow-hidden ${
+                    mobileLayout ? 'h-9' : 'h-7'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handlePick(t)}
+                    className={`h-full font-mono font-semibold text-fg hover:text-accent transition-colors ${
+                      mobileLayout ? 'pl-3 pr-1.5 text-xs' : 'pl-2.5 pr-1 text-[11px]'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveRecent(t);
+                    }}
+                    aria-label={`Remove ${t} from recent searches`}
+                    title={`Remove ${t}`}
+                    className={`h-full flex items-center justify-center text-fg-subtle hover:text-bear hover:bg-bear/10 transition-colors ${
+                      mobileLayout ? 'w-7' : 'w-6'
+                    }`}
+                  >
+                    <X className={mobileLayout ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {showPopularSection && (
+          <div className={hasRecent ? 'pt-3 border-t border-border' : ''}>
+            <div
+              className={`flex items-center gap-1.5 font-semibold uppercase tracking-wider text-fg-subtle mb-2 px-0.5 ${
+                mobileLayout ? 'text-[11px]' : 'text-[10px]'
+              }`}
+            >
+              <TrendingUp className={mobileLayout ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+              <span>{trendingSymbols.length > 0 ? 'Popular · Yahoo Finance' : 'Popular'}</span>
+            </div>
+
+            {loadingTrending && trendingSymbols.length === 0 ? (
+              <div className={`flex flex-wrap ${mobileLayout ? 'gap-2' : 'gap-1.5'}`}>
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className={`rounded-lg bg-surface-2 animate-pulse ${
+                      mobileLayout ? 'h-9 w-16' : 'h-7 w-14'
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className={`flex flex-wrap ${mobileLayout ? 'gap-2' : 'gap-1.5'}`}>
+                {popularList.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handlePick(t)}
+                    className={`rounded-lg bg-surface-2 hover:bg-accent-soft hover:text-accent border border-border font-mono font-medium text-fg transition-colors ${
+                      mobileLayout ? 'h-9 px-3.5 text-xs' : 'h-7 px-2.5 text-[11px]'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const isUp = (quote?.change ?? 0) >= 0;
@@ -383,23 +574,7 @@ export function TopBar({
 
         <div className="flex-1 overflow-y-auto p-3 space-y-1">
           {!query.trim() ? (
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle mb-2.5 px-1">
-                Popular
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {QUICK_TICKERS.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => handlePick(t)}
-                    className="h-9 px-3.5 rounded-lg bg-surface-2 hover:bg-accent-soft hover:text-accent border border-border text-xs font-mono font-semibold text-fg transition-colors"
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
+            renderEmptySearchPanel(true)
           ) : searching ? (
             <div className="px-3 py-10 text-center text-sm text-fg-subtle">Searching open market symbols…</div>
           ) : results.length === 0 ? (
@@ -642,23 +817,7 @@ export function TopBar({
 
               <div className="max-h-[300px] overflow-y-auto p-1.5">
                 {!query.trim() ? (
-                  <div className="p-2">
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-fg-subtle mb-2">
-                      Popular
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {QUICK_TICKERS.map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => handlePick(t)}
-                          className="px-2.5 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-xs font-mono font-medium transition-colors"
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  renderEmptySearchPanel(false)
                 ) : searching ? (
                   <div className="px-3 py-6 text-center text-xs text-fg-subtle">Searching open market symbols…</div>
                 ) : results.length === 0 ? (

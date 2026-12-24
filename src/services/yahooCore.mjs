@@ -239,3 +239,18 @@ export function normalizeYahooMiniQuote(json, symbol) {
     priceHint: normalized.quote.priceHint,
   };
 }
+
+export function normalizeYahooTrending(json, limit = 10) {
+  const quotes = json?.finance?.result?.[0]?.quotes;
+  if (!Array.isArray(quotes)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of quotes) {
+    const sym = sanitizeSymbol(item?.symbol);
+    if (!sym || seen.has(sym)) continue;
+    seen.add(sym);
+    out.push(sym);
+    if (out.length >= limit) break;
+  }
+  return out;
+}

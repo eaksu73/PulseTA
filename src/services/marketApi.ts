@@ -3,6 +3,7 @@ import {
   fetchChartDataBrowser,
   fetchChartWindowBrowser,
   fetchMiniQuotesBrowser,
+  fetchTrendingSymbolsBrowser,
   searchSymbolsBrowser,
 } from './browserMarketApi';
 
@@ -105,6 +106,20 @@ export async function searchSymbols(query: string): Promise<SearchResult[]> {
   if (!res.ok) return [];
   const data = await res.json();
   return (data?.quotes || []) as SearchResult[];
+}
+
+export async function fetchTrendingSymbols(): Promise<string[]> {
+  if (IS_SINGLE_FILE) {
+    return fetchTrendingSymbolsBrowser();
+  }
+  try {
+    const res = await fetch('/api/trending');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.symbols) ? (data.symbols as string[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchMiniQuotes(symbols: string[]): Promise<MiniQuote[]> {
