@@ -15,7 +15,9 @@ import {
 } from 'lightweight-charts';
 import { Settings2, X } from 'lucide-react';
 import type { Bar, ComputedIndicator } from '../types/market';
+import { getIndicatorEducation } from '../ta/education';
 import { formatPrice, formatVolume, readableTextColor } from '../utils/format';
+import { InfoTooltip } from './InfoTooltip';
 
 interface IndicatorPaneProps {
   datasetKey: string;
@@ -349,8 +351,15 @@ export function IndicatorPane({
         className="flex items-center justify-between gap-2 px-2.5 bg-surface/50 border-b border-border/60 shrink-0"
         style={{ height: headerHeight }}
       >
-        <div className="flex items-center gap-2 text-[11px] min-w-0 overflow-hidden">
-          <span className="font-semibold text-fg/90 shrink-0">{indicator.label}</span>
+        <div className="group flex items-center gap-2 text-[11px] min-w-0 overflow-hidden">
+          <InfoTooltip
+            entry={getIndicatorEducation(indicator.def)}
+            trigger="label"
+            placement="bottom"
+            className="font-semibold text-fg/90 shrink-0"
+          >
+            {indicator.label}
+          </InfoTooltip>
           <div className="flex items-center gap-2.5 font-mono tabular-nums truncate">
             {legendValues.map((lv) => (
               <span key={lv.label} style={{ color: lv.color }}>

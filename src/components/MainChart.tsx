@@ -32,8 +32,10 @@ import type {
   VolumeProfileBucket,
 } from '../types/market';
 import { toHeikinAshi } from '../ta/math';
+import { getIndicatorEducation } from '../ta/education';
 import { formatDateTime, formatPrice, formatVolume, readableTextColor } from '../utils/format';
 import { DrawingOverlay } from './DrawingOverlay';
+import { InfoTooltip } from './InfoTooltip';
 
 interface CompareSeriesData {
   symbol: string;
@@ -647,10 +649,17 @@ export function MainChart({
               return (
                 <div
                   key={ov.uid}
-                  className="flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px] font-mono tabular-nums"
+                  className="group flex items-center gap-1 rounded bg-surface/85 backdrop-blur-sm border border-border px-1.5 py-0.5 text-[10px] font-mono tabular-nums"
                 >
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
-                  <span className="font-sans font-medium text-fg-muted">{ov.label}</span>
+                  <InfoTooltip
+                    entry={getIndicatorEducation(ov.def)}
+                    trigger="label"
+                    placement="bottom"
+                    className="font-sans font-medium text-fg-muted"
+                  >
+                    {ov.label}
+                  </InfoTooltip>
                   {lastV != null && (
                     <span style={{ color: readableTextColor(color, theme) }}>{formatPrice(lastV, priceHint)}</span>
                   )}

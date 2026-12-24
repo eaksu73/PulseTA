@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { ActiveIndicator } from '../types/market';
 import { INDICATOR_MAP } from '../ta/registry';
+import { getIndicatorEducation } from '../ta/education';
+import { InfoTooltip } from './InfoTooltip';
 
 interface IndicatorSettingsModalProps {
   indicator: ActiveIndicator | null;
@@ -44,7 +46,10 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div>
-            <h3 className="text-sm font-semibold text-fg">{def.name}</h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-fg">{def.name}</h3>
+              <InfoTooltip entry={getIndicatorEducation(def)} trigger="icon" placement="bottom" />
+            </div>
             <p className="text-[11px] text-fg-subtle">Customize inputs and color</p>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-surface-hover text-fg-muted">

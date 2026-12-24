@@ -11,8 +11,18 @@ import type {
   TechnicalSummary,
 } from '../types/market';
 import { computePivotLevels } from '../ta/analysis';
+import {
+  SIGNALS_EDUCATION,
+  STATS_EDUCATION,
+  SUMMARY_SECTION_EDUCATION,
+  getPatternEducation,
+  getSRLevelEducation,
+  getSummarySignalEducation,
+  type EducationEntry,
+} from '../ta/education';
 import type { Bar } from '../types/market';
 import { formatPercent, formatPrice, formatVolume } from '../utils/format';
+import { InfoTooltip } from './InfoTooltip';
 
 export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'watchlist';
 
@@ -201,8 +211,9 @@ export function AnalysisDrawer({
             {summary ? (
               <>
                 <div className="rounded-xl bg-surface-2/60 border border-border p-3 flex flex-col items-center">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                    Technical Consensus
+                  <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    <span>Technical Consensus</span>
+                    <InfoTooltip entry={SUMMARY_SECTION_EDUCATION.technicalConsensus} trigger="icon" placement="left" />
                   </div>
                   <div className="text-[9px] text-fg-subtle/80 mb-1">{summaryBasis}</div>
                   <RatingGauge score={summary.score} rating={summary.rating} />
@@ -225,7 +236,10 @@ export function AnalysisDrawer({
                 {/* Group pills */}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg bg-surface-2/50 border border-border p-2.5 text-center">
-                    <div className="text-[10px] text-fg-subtle">Oscillators</div>
+                    <div className="inline-flex items-center justify-center gap-1 text-[10px] text-fg-subtle">
+                      <span>Oscillators</span>
+                      <InfoTooltip entry={SUMMARY_SECTION_EDUCATION.oscillatorsGroup} trigger="icon" placement="left" />
+                    </div>
                     <div
                       className="text-xs font-bold mt-0.5"
                       style={{ color: ratingColor(summary.oscillators.rating) }}
@@ -239,7 +253,10 @@ export function AnalysisDrawer({
                     </div>
                   </div>
                   <div className="rounded-lg bg-surface-2/50 border border-border p-2.5 text-center">
-                    <div className="text-[10px] text-fg-subtle">Moving Avgs</div>
+                    <div className="inline-flex items-center justify-center gap-1 text-[10px] text-fg-subtle">
+                      <span>Moving Avgs</span>
+                      <InfoTooltip entry={SUMMARY_SECTION_EDUCATION.movingAveragesGroup} trigger="icon" placement="left" />
+                    </div>
                     <div
                       className="text-xs font-bold mt-0.5"
                       style={{ color: ratingColor(summary.movingAverages.rating) }}
@@ -285,9 +302,16 @@ export function AnalysisDrawer({
                     ].map((it) => (
                       <div
                         key={it.name}
-                        className="flex items-center justify-between px-2.5 py-1.5 text-[11px] bg-surface hover:bg-surface-2/60"
+                        className="group flex items-center justify-between px-2.5 py-1.5 text-[11px] bg-surface hover:bg-surface-2/60"
                       >
-                        <span className="text-fg-muted">{it.name}</span>
+                        <InfoTooltip
+                          entry={getSummarySignalEducation(it)}
+                          trigger="label"
+                          placement="left"
+                          className="text-fg-muted"
+                        >
+                          {it.name}
+                        </InfoTooltip>
                         <div className="flex items-center gap-2">
                           <span className="font-mono tabular-nums text-fg">{it.displayValue}</span>
                           <ActionBadge action={it.action} />
@@ -309,8 +333,9 @@ export function AnalysisDrawer({
           <>
             {/* Key Support & Resistance */}
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
-                Support &amp; Resistance Zones
+              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                <span>Support &amp; Resistance Zones</span>
+                <InfoTooltip entry={SIGNALS_EDUCATION.supportResistance} trigger="icon" placement="left" />
               </div>
               {srLevels.length === 0 ? (
                 <div className="text-[11px] text-fg-subtle py-2">No clustered swing levels detected in this range.</div>
@@ -319,15 +344,18 @@ export function AnalysisDrawer({
                   {srLevels.map((lvl, idx) => (
                     <div
                       key={`${lvl.type}-${idx}`}
-                      className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-surface-2/50 border border-border text-[11px]"
+                      className="group flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-surface-2/50 border border-border text-[11px]"
                     >
-                      <span
+                      <InfoTooltip
+                        entry={getSRLevelEducation(lvl)}
+                        trigger="label"
+                        placement="left"
                         className={`text-[10px] font-semibold uppercase ${
                           lvl.type === 'resistance' ? 'text-bear' : 'text-bull'
                         }`}
                       >
                         {lvl.type === 'resistance' ? 'Res' : 'Sup'} · {lvl.touches}x
-                      </span>
+                      </InfoTooltip>
                       <span className="font-mono font-semibold tabular-nums text-fg">
                         {formatPrice(lvl.price, priceHint)}
                       </span>
@@ -340,8 +368,9 @@ export function AnalysisDrawer({
             {/* Pivot Points Table */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                  Pivot Points
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  <span>Pivot Points</span>
+                  <InfoTooltip entry={SIGNALS_EDUCATION.pivotPoints(pivotMethod)} trigger="icon" placement="left" />
                 </span>
                 <select
                   value={pivotMethod}
@@ -380,8 +409,9 @@ export function AnalysisDrawer({
 
             {/* Candlestick Patterns */}
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
-                Recent Candlestick Patterns ({patterns.length})
+              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                <span>Recent Candlestick Patterns ({patterns.length})</span>
+                <InfoTooltip entry={SIGNALS_EDUCATION.candlestickPatterns} trigger="icon" placement="left" />
               </div>
               {patterns.length === 0 ? (
                 <div className="text-[11px] text-fg-subtle py-2">No classic patterns detected.</div>
@@ -391,16 +421,31 @@ export function AnalysisDrawer({
                     .reverse()
                     .slice(0, 12)
                     .map((p, idx) => (
-                      <button
+                      <div
                         key={`${p.time}-${p.name}-${idx}`}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onFocusPattern(p.time)}
-                        className="w-full text-left px-2.5 py-2 rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border transition-colors"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onFocusPattern(p.time);
+                          }
+                        }}
+                        className="group w-full text-left px-2.5 py-2 rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-fg">{p.name}</span>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-[11px] font-semibold text-fg truncate">{p.name}</span>
+                            <InfoTooltip
+                              entry={getPatternEducation(p)}
+                              trigger="icon"
+                              iconVisibility="group-hover"
+                              placement="left"
+                            />
+                          </div>
                           <span
-                            className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+                            className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded shrink-0 ${
                               p.direction === 'bullish'
                                 ? 'bg-bull/15 text-bull'
                                 : p.direction === 'bearish'
@@ -415,7 +460,7 @@ export function AnalysisDrawer({
                           <span>{new Date(p.time * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' })}</span>
                           <span className="font-mono">★{p.reliability}</span>
                         </div>
-                      </button>
+                      </div>
                     ))}
                 </div>
               )}
@@ -427,9 +472,11 @@ export function AnalysisDrawer({
           <div className="space-y-3">
             {/* 52-Week Range Bar */}
             {quote?.fiftyTwoWeekLow != null && quote?.fiftyTwoWeekHigh != null && stats.rangePosition52W != null && (
-              <div className="rounded-xl bg-surface-2/60 border border-border p-3">
+              <div className="group rounded-xl bg-surface-2/60 border border-border p-3">
                 <div className="flex justify-between text-[10px] text-fg-subtle mb-1.5">
-                  <span>52-Week Range</span>
+                  <InfoTooltip entry={STATS_EDUCATION.range52W} trigger="label" placement="left">
+                    52-Week Range
+                  </InfoTooltip>
                   <span className="font-mono text-fg-muted">{stats.rangePosition52W.toFixed(0)}%</span>
                 </div>
                 <div className="relative h-2 rounded-full bg-surface overflow-hidden border border-border">
@@ -551,16 +598,27 @@ function StatCard({
   label,
   value,
   tone = 'neutral',
+  education,
 }: {
   label: string;
   value: string;
   tone?: 'bull' | 'bear' | 'neutral';
+  education?: EducationEntry;
 }) {
   const valCls =
     tone === 'bull' ? 'text-bull' : tone === 'bear' ? 'text-bear' : 'text-fg';
+  const entry = education ?? STATS_EDUCATION.cards[label];
   return (
-    <div className="rounded-xl bg-surface-2/50 border border-border p-2.5">
-      <div className="text-[10px] text-fg-subtle">{label}</div>
+    <div className="group rounded-xl bg-surface-2/50 border border-border p-2.5">
+      <div className="text-[10px] text-fg-subtle">
+        {entry ? (
+          <InfoTooltip entry={entry} trigger="label" placement="left">
+            {label}
+          </InfoTooltip>
+        ) : (
+          label
+        )}
+      </div>
       <div className={`text-xs font-mono font-semibold tabular-nums mt-0.5 ${valCls}`}>{value}</div>
     </div>
   );

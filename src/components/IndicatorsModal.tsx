@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Check, Layers, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import type { ActiveIndicator, IndicatorCategory, IndicatorDef } from '../types/market';
 import { INDICATOR_MAP, INDICATOR_REGISTRY } from '../ta/registry';
+import { getIndicatorEducation } from '../ta/education';
+import { InfoTooltip } from './InfoTooltip';
 
 interface IndicatorsModalProps {
   open: boolean;
@@ -138,11 +140,18 @@ export function IndicatorsModal({
               {filtered.map((def) => {
                 const count = activeCountById.get(def.id) || 0;
                 return (
-                  <button
+                  <div
                     key={def.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onAdd(def)}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-surface-hover text-left transition-colors group"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onAdd(def);
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-surface-hover text-left transition-colors group cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -154,6 +163,12 @@ export function IndicatorsModal({
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle uppercase">
                           {def.placement === 'main' ? 'Overlay' : def.placement === 'volume-profile' ? 'Profile' : 'Pane'}
                         </span>
+                        <InfoTooltip
+                          entry={getIndicatorEducation(def)}
+                          trigger="icon"
+                          iconVisibility="group-hover"
+                          placement="right"
+                        />
                       </div>
                       <p className="text-[11px] text-fg-subtle truncate mt-0.5 pl-4">{def.description}</p>
                     </div>
@@ -167,7 +182,7 @@ export function IndicatorsModal({
                         <Plus className="w-3.5 h-3.5" />
                       </span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
               {filtered.length === 0 && (
@@ -205,11 +220,18 @@ export function IndicatorsModal({
                   return (
                     <div
                       key={a.uid}
-                      className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border text-xs"
+                      className="group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border text-xs"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: a.color }} />
-                        <span className="font-medium text-fg truncate">{def.shortName}</span>
+                        <InfoTooltip
+                          entry={getIndicatorEducation(def)}
+                          trigger="label"
+                          placement="left"
+                          className="font-medium text-fg truncate"
+                        >
+                          {def.shortName}
+                        </InfoTooltip>
                         {summary && <span className="text-[10px] font-mono text-fg-subtle truncate">({summary})</span>}
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
