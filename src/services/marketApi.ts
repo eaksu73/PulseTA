@@ -16,6 +16,72 @@ export async function fetchChartData(
   return data as ChartPayload;
 }
 
+export async function fetchChartWindow(
+  symbol: string,
+  interval: string,
+  period1: number,
+  period2: number,
+  refresh = false,
+): Promise<ChartPayload> {
+  const params = new URLSearchParams({
+    symbol,
+    interval,
+    period1: String(Math.floor(period1)),
+    period2: String(Math.floor(period2)),
+  });
+  if (refresh) params.set('refresh', '1');
+  const res = await fetch(`/api/chart?${params.toString()}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `Failed to load historical window (${res.status})`);
+  }
+  return data as ChartPayload;
+}
+
+export function getBackfillChunkSeconds(interval: string): number {
+  switch (interval) {
+    case '1m': return 2 * 86400;
+    case '2m':
+    case '5m':
+    case '15m':
+    case '30m':
+    case '90m': return 14 * 86400;
+    case '60m':
+    case '1h': return 60 * 86400;
+    case '1wk': return 5 * 365 * 86400;
+    case '1mo':
+    case '3mo': return 10 * 365 * 86400;
+    case '1d':
+    default: return 365 * 86400;
+  }
+}
+
+export function mergeBars(
+  existing: Bar[],
+  incoming: Bar[],
+): { bars: Bar[]; prependedCount: number; appendedCount: number } {
+  if (!incoming.length) return { bars: existing, prependedCount: 0, appendedCount: 0 };
+  if (!existing.length) return { bars: [...incoming].sort((a, b) => a.time - b.time), prependedCount: 0, appendedCount: incoming.length };
+
+  const firstOldTime = existing[0].time;
+  const lastOldTime = existing[existing.length - 1].time;
+  const byTime = new Map<number, Bar>();
+  for (const b of existing) byTime.set(b.time, b);
+
+  let prependedCount = 0;
+  let appendedCount = 0;
+  for (const b of incoming) {
+    if (!byTime.has(b.time)) {
+      if (b.time < firstOldTime) prependedCount++;
+      else if (b.time > lastOldTime) appendedCount++;
+    }
+    byTime.set(b.time, b);
+  }
+
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return { bars: merged, prependedCount, appendedCount };
+}
+
 export async function searchSymbols(query: string): Promise<SearchResult[]> {
   if (!query.trim()) return [];
   const res = await fetch(`/api/search?q=${encodeURIComponent(query.trim())}`);

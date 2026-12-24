@@ -23,6 +23,7 @@ interface AnalysisDrawerProps {
   quote: QuoteMeta | null;
   bars: Bar[];
   summary: TechnicalSummary | null;
+  summaryBasis?: string;
   patterns: PatternMatch[];
   srLevels: SupportResistanceLevel[];
   stats: RiskStats | null;
@@ -131,6 +132,7 @@ export function AnalysisDrawer({
   quote,
   bars,
   summary,
+  summaryBasis = 'Daily · Stationary',
   patterns,
   srLevels,
   stats,
@@ -199,9 +201,10 @@ export function AnalysisDrawer({
             {summary ? (
               <>
                 <div className="rounded-xl bg-surface-2/60 border border-border p-3 flex flex-col items-center">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
                     Technical Consensus
                   </div>
+                  <div className="text-[9px] text-fg-subtle/80 mb-1">{summaryBasis}</div>
                   <RatingGauge score={summary.score} rating={summary.rating} />
                   <div className="grid grid-cols-3 gap-4 w-full mt-2 pt-2 border-t border-border text-center">
                     <div>

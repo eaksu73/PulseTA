@@ -35,6 +35,7 @@ export interface QuoteMeta {
   regularMarketTime: number | null;
   marketState: 'OPEN' | 'PRE' | 'POST' | 'CLOSED' | 'UNKNOWN';
   validRanges: string[];
+  firstTradeDate?: number | null;
   priceHint: number;
 }
 
@@ -45,6 +46,7 @@ export interface ChartPayload {
   range: string;
   interval: string;
   isIntraday: boolean;
+  hasMoreLeft?: boolean;
   quote: QuoteMeta;
   bars: Bar[];
   events: MarketEvent[];

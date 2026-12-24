@@ -241,6 +241,7 @@ function normalizeYahooChart(json, symbol, range, interval) {
       regularMarketTime: meta.regularMarketTime ?? lastBar?.time ?? null,
       marketState: isWithinRegularOrExtended(meta),
       validRanges: Array.isArray(meta.validRanges) ? meta.validRanges : [],
+      firstTradeDate: Number.isFinite(meta.firstTradeDate) ? meta.firstTradeDate : null,
       priceHint: Number.isFinite(meta.priceHint) ? meta.priceHint : 2,
     },
     bars,
@@ -304,6 +305,7 @@ async function fetchStooqFallback(symbol, range, interval) {
         regularMarketTime: last.time,
         marketState: 'CLOSED',
         validRanges: [],
+        firstTradeDate: null,
         priceHint: 2,
       },
       bars,
@@ -314,9 +316,38 @@ async function fetchStooqFallback(symbol, range, interval) {
   }
 }
 
+const MAX_LOOKBACK_SEC_BY_INTERVAL = {
+  '1m': 7 * 86400,
+  '2m': 59 * 86400,
+  '5m': 59 * 86400,
+  '15m': 59 * 86400,
+  '30m': 59 * 86400,
+  '90m': 59 * 86400,
+  '60m': 729 * 86400,
+  '1h': 729 * 86400,
+};
+
+function computeHasMoreLeft(data, interval, requestedPeriod1) {
+  const firstTrade = data?.quote?.firstTradeDate;
+  const oldestBarTime = data?.bars?.[0]?.time;
+  if (!oldestBarTime) return false;
+  if (firstTrade && oldestBarTime <= firstTrade + 86400 * 3) return false;
+  const maxLookback = MAX_LOOKBACK_SEC_BY_INTERVAL[interval];
+  if (maxLookback) {
+    const earliestAllowed = Math.floor(Date.now() / 1000) - maxLookback;
+    if (oldestBarTime <= earliestAllowed + 86400) return false;
+    if (requestedPeriod1 != null && requestedPeriod1 <= earliestAllowed) return false;
+  }
+  return true;
+}
+
 async function handleChart(url, res) {
   const symbol = sanitizeSymbol(url.searchParams.get('symbol'));
   if (!symbol) return sendJson(res, 400, { error: 'Missing or invalid symbol parameter.' });
+
+  const rawP1 = url.searchParams.get('period1');
+  const rawP2 = url.searchParams.get('period2');
+  const isPeriodQuery = rawP1 != null && rawP2 != null;
 
   let range = (url.searchParams.get('range') || '1y').toLowerCase();
   if (!VALID_RANGES.has(range)) range = '1y';
@@ -325,6 +356,61 @@ async function handleChart(url, res) {
   if (!VALID_INTERVALS.has(interval)) interval = DEFAULT_INTERVAL_FOR_RANGE[range] || '1d';
 
   const forceRefresh = url.searchParams.get('refresh') === '1';
+  const encoded = encodeURIComponent(symbol);
+
+  if (isPeriodQuery) {
+    const p1 = Math.floor(Number(rawP1));
+    const p2 = Math.floor(Number(rawP2));
+    if (!Number.isFinite(p1) || !Number.isFinite(p2) || p1 <= 0 || p2 <= p1) {
+      return sendJson(res, 400, { error: 'Invalid period1/period2 parameters.' });
+    }
+    const maxLookback = MAX_LOOKBACK_SEC_BY_INTERVAL[interval];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const clampedP1 = maxLookback ? Math.max(p1, nowSec - maxLookback) : p1;
+    if (clampedP1 >= p2) {
+      return sendJson(res, 200, {
+        source: 'Yahoo Finance',
+        fetchedAt: Date.now(),
+        cached: false,
+        range,
+        interval,
+        isIntraday: INTRADAY_INTERVALS.has(interval),
+        hasMoreLeft: false,
+        quote: null,
+        bars: [],
+        events: [],
+      });
+    }
+
+    const cacheKey = `window:${symbol}:${interval}:${clampedP1}:${p2}`;
+    if (!forceRefresh) {
+      const cached = getCache(cacheKey);
+      if (cached) return sendJson(res, 200, { ...cached, cached: true });
+    }
+
+    const qs = `period1=${clampedP1}&period2=${p2}&interval=${interval}&events=div%2Csplit&includePrePost=false`;
+    try {
+      const json = await fetchJsonWithFailover([
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+        `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+      ]);
+      const data = normalizeYahooChart(json, symbol, range, interval);
+      const payload = {
+        ...data,
+        hasMoreLeft: data.bars.length > 0 && computeHasMoreLeft(data, interval, clampedP1),
+      };
+      // Completed historical chunks rarely change -> cache for 1 hour; near-live windows -> 30s
+      const isHistorical = p2 < nowSec - 86400;
+      setCache(cacheKey, payload, isHistorical ? 3_600_000 : 30_000);
+      return sendJson(res, 200, payload);
+    } catch (err) {
+      return sendJson(res, 502, {
+        error: err?.message || `Failed to load historical window for ${symbol}`,
+        symbol,
+      });
+    }
+  }
+
   const cacheKey = `chart:${symbol}:${range}:${interval}`;
   if (!forceRefresh) {
     const cached = getCache(cacheKey);
@@ -333,7 +419,6 @@ async function handleChart(url, res) {
     }
   }
 
-  const encoded = encodeURIComponent(symbol);
   const qs = `range=${range}&interval=${interval}&events=div%2Csplit&includePrePost=false`;
   try {
     const json = await fetchJsonWithFailover([
@@ -341,15 +426,20 @@ async function handleChart(url, res) {
       `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
     ]);
     const data = normalizeYahooChart(json, symbol, range, interval);
+    const payload = {
+      ...data,
+      hasMoreLeft: computeHasMoreLeft(data, interval, null),
+    };
     const ttl = INTRADAY_INTERVALS.has(interval) ? 30_000 : 300_000;
-    setCache(cacheKey, data, ttl);
-    return sendJson(res, 200, data);
+    setCache(cacheKey, payload, ttl);
+    return sendJson(res, 200, payload);
   } catch (yahooErr) {
     if (!INTRADAY_INTERVALS.has(interval)) {
       try {
         const data = await fetchStooqFallback(symbol, range, interval);
-        setCache(cacheKey, data, 300_000);
-        return sendJson(res, 200, data);
+        const payload = { ...data, hasMoreLeft: false };
+        setCache(cacheKey, payload, 300_000);
+        return sendJson(res, 200, payload);
       } catch {
         // fall through to Yahoo error
       }

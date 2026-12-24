@@ -12,7 +12,14 @@ import type {
   MiniQuote,
   TimeRangeSelection,
 } from './types/market';
-import { fetchChartData, fetchMiniQuotes, generateSampleDataset } from './services/marketApi';
+import {
+  fetchChartData,
+  fetchChartWindow,
+  fetchMiniQuotes,
+  generateSampleDataset,
+  getBackfillChunkSeconds,
+  mergeBars,
+} from './services/marketApi';
 import { INDICATOR_MAP, getDefaultParams } from './ta/registry';
 import { computeIndicator } from './ta/indicators';
 import { detectCandlestickPatterns } from './ta/patterns';
@@ -73,7 +80,13 @@ export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => readStorage('pulseta:theme', 'dark'));
 
   const [payload, setPayload] = useState<ChartPayload | null>(null);
+  const [consensusBars, setConsensusBars] = useState<ChartPayload['bars']>([]);
+  const [consensusRefreshKey, setConsensusRefreshKey] = useState(0);
+  const [loadedDatasetKey, setLoadedDatasetKey] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [hasMoreLeft, setHasMoreLeft] = useState<boolean>(true);
+  const [visibleRange, setVisibleRange] = useState<{ from: number; to: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [indicators, setIndicators] = useState<ActiveIndicator[]>(() =>
@@ -102,44 +115,203 @@ export function App() {
   const [watchlistQuotes, setWatchlistQuotes] = useState<MiniQuote[]>([]);
   const [resetSignal, setResetSignal] = useState(0);
 
-  // Chart synchronization registry
+  // Chart synchronization registry (tagged with datasetKey to prevent cross-timeframe range leaks)
   const chartsRef = useRef<
-    Map<string, { chart: IChartApi; series: ISeriesApi<SeriesType> | null; valueByTime?: Map<number, number> }>
+    Map<
+      string,
+      {
+        chart: IChartApi;
+        series: ISeriesApi<SeriesType> | null;
+        valueByTime?: Map<number, number>;
+        datasetKey?: string;
+      }
+    >
   >(new Map());
   const syncingRangeRef = useRef(false);
   const syncingCrosshairRef = useRef(false);
   const loadReqIdRef = useRef(0);
+  const datasetGenRef = useRef(0);
+  const hasMoreLeftRef = useRef(true);
+  const isFetchingLeftRef = useRef(false);
+  const isFetchingRightRef = useRef(false);
+  const lastRightFetchRef = useRef(0);
+  const lastLeftFetchRef = useRef(0);
+  const emptyLeftStreakRef = useRef(0);
+  const leftDebounceRef = useRef<number | null>(null);
+  const visibleRangeRafRef = useRef<number | null>(null);
+  const userInteractedRef = useRef(false);
+  const payloadRef = useRef<ChartPayload | null>(null);
+  const compareSymbolRef = useRef<string | null>(null);
+  const symbolRef = useRef(symbol);
+  const intervalRef = useRef(interval);
 
-  const registerChart = useCallback(
-    (
-      id: string,
-      chart: IChartApi | null,
-      series: ISeriesApi<SeriesType> | null,
-      valueByTime?: Map<number, number>,
-    ) => {
-      if (!chart) chartsRef.current.delete(id);
-      else chartsRef.current.set(id, { chart, series, valueByTime });
-    },
-    [],
-  );
+  // datasetKey updates strictly when a NEW initial payload arrives (never during loading or backfill)
+  const datasetKey = loadedDatasetKey;
+  const datasetKeyRef = useRef(datasetKey);
+  datasetKeyRef.current = datasetKey;
 
-  const handleLogicalRangeChange = useCallback((sourceId: string, rangeVal: LogicalRange | null) => {
-    if (!rangeVal || syncingRangeRef.current) return;
-    if (!Number.isFinite(rangeVal.from) || !Number.isFinite(rangeVal.to) || rangeVal.to <= rangeVal.from) return;
-    syncingRangeRef.current = true;
+  useEffect(() => {
+    payloadRef.current = payload;
+  }, [payload]);
+
+  useEffect(() => {
+    compareSymbolRef.current = compareSymbol;
+    symbolRef.current = symbol;
+    intervalRef.current = interval;
+  }, [compareSymbol, symbol, interval]);
+
+  const backfillLeft = useCallback(async () => {
+    const cur = payloadRef.current;
+    if (!cur || !cur.bars.length || !hasMoreLeftRef.current || isFetchingLeftRef.current) return;
+    if (cur.source.includes('Sample')) return;
+
+    const gen = datasetGenRef.current;
+    const sym = symbolRef.current;
+    const iv = intervalRef.current;
+    const oldestTime = cur.bars[0].time;
+    const chunkSec = getBackfillChunkSeconds(iv) * (emptyLeftStreakRef.current > 0 ? 3 : 1);
+    const period2 = oldestTime - 1;
+    const period1 = Math.max(1, period2 - chunkSec);
+
+    isFetchingLeftRef.current = true;
+    lastLeftFetchRef.current = Date.now();
+    setLoadingHistory(true);
     try {
-      for (const [id, entry] of chartsRef.current.entries()) {
-        if (id === sourceId) continue;
-        try {
-          entry.chart.timeScale().setVisibleLogicalRange(rangeVal);
-        } catch {
-          // ignore if chart unmounting
+      const cmpSym = compareSymbolRef.current;
+      const [mainChunk, cmpChunk] = await Promise.all([
+        fetchChartWindow(sym, iv, period1, period2),
+        cmpSym ? fetchChartWindow(cmpSym, iv, period1, period2).catch(() => null) : Promise.resolve(null),
+      ]);
+
+      if (gen !== datasetGenRef.current) return;
+
+      if (!mainChunk.bars.length) {
+        if (mainChunk.hasMoreLeft === false || emptyLeftStreakRef.current >= 1) {
+          hasMoreLeftRef.current = false;
+          setHasMoreLeft(false);
+        } else {
+          emptyLeftStreakRef.current += 1;
         }
+        return;
       }
+
+      emptyLeftStreakRef.current = 0;
+      let added = 0;
+      setPayload((prev) => {
+        if (!prev || gen !== datasetGenRef.current) return prev;
+        const merged = mergeBars(prev.bars, mainChunk.bars);
+        added = merged.prependedCount;
+        const nextMore = mainChunk.hasMoreLeft !== false;
+        hasMoreLeftRef.current = nextMore && (added > 0 || prev.bars.length < 5000);
+        setHasMoreLeft(hasMoreLeftRef.current);
+        return added > 0 ? { ...prev, bars: merged.bars, fetchedAt: Date.now() } : prev;
+      });
+
+      if (added === 0 && mainChunk.hasMoreLeft === false) {
+        hasMoreLeftRef.current = false;
+        setHasMoreLeft(false);
+      }
+
+      if (cmpChunk && cmpChunk.bars.length > 0 && cmpSym === compareSymbolRef.current) {
+        setComparePayload((prev) => {
+          if (!prev) return prev;
+          const merged = mergeBars(prev.bars, cmpChunk.bars);
+          return merged.prependedCount > 0 ? { ...prev, bars: merged.bars } : prev;
+        });
+      }
+    } catch {
+      // Keep quiet on transient backfill error; next pan attempt will retry
     } finally {
-      syncingRangeRef.current = false;
+      if (gen === datasetGenRef.current) {
+        isFetchingLeftRef.current = false;
+        setLoadingHistory(false);
+      }
     }
   }, []);
+
+  const refreshRightEdge = useCallback(async () => {
+    const cur = payloadRef.current;
+    if (!cur || !cur.bars.length || isFetchingRightRef.current) return;
+    if (cur.source.includes('Sample')) return;
+    const minWait = cur.isIntraday ? 60_000 : 300_000;
+    if (Date.now() - lastRightFetchRef.current < minWait) return;
+
+    const gen = datasetGenRef.current;
+    const sym = symbolRef.current;
+    const iv = intervalRef.current;
+    const newestTime = cur.bars[cur.bars.length - 1].time;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (nowSec <= newestTime + 30) return;
+
+    isFetchingRightRef.current = true;
+    lastRightFetchRef.current = Date.now();
+    try {
+      const chunk = await fetchChartWindow(sym, iv, newestTime, nowSec, true);
+      if (gen !== datasetGenRef.current || !chunk.bars.length) return;
+      setPayload((prev) => {
+        if (!prev || gen !== datasetGenRef.current) return prev;
+        const merged = mergeBars(prev.bars, chunk.bars);
+        return {
+          ...prev,
+          bars: merged.bars,
+          quote: chunk.quote ? { ...prev.quote, ...chunk.quote } : prev.quote,
+          fetchedAt: Date.now(),
+        };
+      });
+    } catch {
+      // silent right-edge refresh failure
+    } finally {
+      if (gen === datasetGenRef.current) isFetchingRightRef.current = false;
+    }
+  }, []);
+
+  const handleLogicalRangeChange = useCallback(
+    (sourceId: string, rangeVal: LogicalRange | null, sourceDatasetKey?: string) => {
+      if (!rangeVal || syncingRangeRef.current) return;
+      if (!Number.isFinite(rangeVal.from) || !Number.isFinite(rangeVal.to) || rangeVal.to <= rangeVal.from) return;
+      // Ignore range events from charts still displaying a previous symbol/range/interval
+      if (sourceDatasetKey && sourceDatasetKey !== datasetKeyRef.current) return;
+
+      syncingRangeRef.current = true;
+      try {
+        for (const [id, entry] of chartsRef.current.entries()) {
+          if (id === sourceId) continue;
+          if (entry.datasetKey && entry.datasetKey !== datasetKeyRef.current) continue;
+          try {
+            entry.chart.timeScale().setVisibleLogicalRange(rangeVal);
+          } catch {
+            // ignore if chart unmounting
+          }
+        }
+      } finally {
+        syncingRangeRef.current = false;
+      }
+
+      // Throttle moving-window readout updates via rAF for smooth 60fps panning
+      if (visibleRangeRafRef.current == null) {
+        visibleRangeRafRef.current = requestAnimationFrame(() => {
+          visibleRangeRafRef.current = null;
+          setVisibleRange({ from: Math.round(rangeVal.from), to: Math.round(rangeVal.to) });
+        });
+      }
+
+      // Only trigger lazy historical backfill after a real user pan/wheel gesture (never on initial load/fitContent!)
+      const curBars = payloadRef.current?.bars;
+      if (userInteractedRef.current && curBars && curBars.length > 0) {
+        const cooldownOk = Date.now() - lastLeftFetchRef.current > 450;
+        if (rangeVal.from < 8 && hasMoreLeftRef.current && !isFetchingLeftRef.current && cooldownOk) {
+          if (leftDebounceRef.current != null) window.clearTimeout(leftDebounceRef.current);
+          leftDebounceRef.current = window.setTimeout(() => {
+            leftDebounceRef.current = null;
+            backfillLeft();
+          }, 160);
+        } else if (rangeVal.to > curBars.length - 5 && !isFetchingRightRef.current) {
+          refreshRightEdge();
+        }
+      }
+    },
+    [backfillLeft, refreshRightEdge],
+  );
 
   const handleHoverTime = useCallback((sourceId: string, time: Time | null) => {
     if (syncingCrosshairRef.current) return;
@@ -197,15 +369,46 @@ export function App() {
     localStorage.setItem('pulseta:drawerOpen', JSON.stringify(drawerOpen));
   }, [drawerOpen]);
 
+  const registerChart = useCallback(
+    (
+      id: string,
+      chart: IChartApi | null,
+      series: ISeriesApi<SeriesType> | null,
+      valueByTime?: Map<number, number>,
+      chartDatasetKey?: string,
+    ) => {
+      if (!chart) chartsRef.current.delete(id);
+      else chartsRef.current.set(id, { chart, series, valueByTime, datasetKey: chartDatasetKey });
+    },
+    [],
+  );
+
   // Load main chart data (with race-condition guard for rapid ticker/timeframe switches)
   const loadChart = useCallback(
     async (sym: string, rng: string, iv: string, refresh = false) => {
       const reqId = ++loadReqIdRef.current;
+      datasetGenRef.current += 1;
+      userInteractedRef.current = false;
+      isFetchingLeftRef.current = false;
+      isFetchingRightRef.current = false;
+      emptyLeftStreakRef.current = 0;
+      lastRightFetchRef.current = Date.now();
+      lastLeftFetchRef.current = 0;
+      if (leftDebounceRef.current != null) {
+        window.clearTimeout(leftDebounceRef.current);
+        leftDebounceRef.current = null;
+      }
       setLoading(true);
+      setLoadingHistory(false);
       setError(null);
       try {
         const data = await fetchChartData(sym, rng, iv, refresh);
         if (reqId === loadReqIdRef.current) {
+          const canLoadMore = data.hasMoreLeft !== false;
+          hasMoreLeftRef.current = canLoadMore;
+          setHasMoreLeft(canLoadMore);
+          setLoadedDatasetKey(`${sym}|${rng}|${iv}|${reqId}`);
+          setVisibleRange(null);
           setFocusTime(null);
           setTimeSelection(null);
           setPayload(data);
@@ -226,6 +429,23 @@ export function App() {
   useEffect(() => {
     loadChart(symbol, range, interval, false);
   }, [symbol, range, interval, loadChart]);
+
+  // Stationary live Technical Consensus dataset: fixed 2Y daily series per symbol (~500 bars)
+  // so SMA(200)/EMA(200)/oscillators are always converged and NEVER shift on timeframe switch or pan/backfill.
+  useEffect(() => {
+    let cancelled = false;
+    setConsensusBars([]);
+    fetchChartData(symbol, '2y', '1d', consensusRefreshKey > 0)
+      .then((d) => {
+        if (!cancelled) setConsensusBars(d.bars || []);
+      })
+      .catch(() => {
+        if (!cancelled) setConsensusBars([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, consensusRefreshKey]);
 
   // Load comparison ticker
   useEffect(() => {
@@ -323,9 +543,17 @@ export function App() {
 
   const hasVolumePane = panes.some((p) => p.def.id === 'volume');
 
-  // Automated TA Analytics
+  // Automated TA Analytics (Technical Consensus uses stationary 2Y daily history)
   const patterns = useMemo(() => detectCandlestickPatterns(bars), [bars]);
-  const summary = useMemo(() => computeTechnicalSummary(bars), [bars]);
+  const summary = useMemo(
+    () =>
+      consensusBars.length >= 20
+        ? computeTechnicalSummary(consensusBars)
+        : payload?.source.includes('Sample')
+          ? computeTechnicalSummary(bars)
+          : null,
+    [consensusBars, bars, payload?.source],
+  );
   const srLevels = useMemo(() => detectSupportResistance(bars), [bars]);
   const stats = useMemo(
     () =>
@@ -338,19 +566,24 @@ export function App() {
     [bars, quote, payload?.isIntraday],
   );
 
-  // Selected timeframe performance (1D uses prior-day close baseline to match TopBar)
+  // Selected timeframe performance — acts as a MOVING WINDOW over the currently visible bars as you pan
   const fullPeriodPerf = useMemo(() => {
+    if (!bars.length) return null;
     const labelMap: Record<string, string> = {
       '1d': '1D', '5d': '5D', '1mo': '1M', '3mo': '3M', '6mo': '6M',
       ytd: 'YTD', '1y': '1Y', '2y': '2Y', '5y': '5Y', '10y': '10Y', max: 'MAX',
     };
-    return computePeriodPerformance(bars, {
+    const fromIdx = visibleRange ? Math.max(0, Math.min(bars.length - 1, visibleRange.from)) : 0;
+    const toIdx = visibleRange ? Math.max(fromIdx, Math.min(bars.length - 1, visibleRange.to)) : bars.length - 1;
+    const visibleSlice = bars.slice(fromIdx, toIdx + 1);
+    const atLiveEdge = toIdx >= bars.length - 1 && fromIdx <= 0;
+    return computePeriodPerformance(visibleSlice.length ? visibleSlice : bars, {
       label: labelMap[range] || range.toUpperCase(),
       isCustom: false,
       isIntraday: payload?.isIntraday ?? false,
-      baselinePrice: range === '1d' ? quote?.previousClose ?? null : null,
+      baselinePrice: range === '1d' && atLiveEdge ? quote?.previousClose ?? null : null,
     });
-  }, [bars, range, quote?.previousClose, payload?.isIntraday]);
+  }, [bars, visibleRange, range, quote?.previousClose, payload?.isIntraday]);
 
   // Handlers
   const handleChangeRange = (nextRange: string) => {
@@ -470,7 +703,10 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onToggleDrawer={() => setDrawerOpen((v) => !v)}
         onToggleWatch={toggleWatch}
-        onRefresh={() => loadChart(symbol, range, interval, true)}
+        onRefresh={() => {
+          loadChart(symbol, range, interval, true);
+          setConsensusRefreshKey((k) => k + 1);
+        }}
       />
 
       <ChartToolbar
@@ -542,6 +778,8 @@ export function App() {
                 type="button"
                 onClick={() => {
                   setError(null);
+                  setLoadedDatasetKey(`${symbol}|sample|${Date.now()}`);
+                  setVisibleRange(null);
                   setPayload(generateSampleDataset(symbol));
                 }}
                 className="px-2 py-0.5 rounded bg-accent text-white font-medium"
@@ -561,6 +799,7 @@ export function App() {
           {bars.length > 0 ? (
             <>
               <MainChart
+                datasetKey={datasetKey}
                 symbol={quote?.symbol || symbol}
                 bars={bars}
                 chartType={chartType}
@@ -584,6 +823,9 @@ export function App() {
                 onToolComplete={() => setActiveTool('cursor')}
                 onTimeSelectionChange={setTimeSelection}
                 onRangeSelectComplete={() => setRangeSelectMode(false)}
+                onUserInteract={() => {
+                  userInteractedRef.current = true;
+                }}
                 onConfigureIndicator={(uid) => setEditingUid(uid)}
                 onRemoveIndicator={handleRemoveIndicator}
                 onClearCompare={() => setCompareSymbol(null)}
@@ -597,6 +839,7 @@ export function App() {
               {panes.map((pane, idx) => (
                 <IndicatorPane
                   key={pane.uid}
+                  datasetKey={datasetKey}
                   indicator={pane}
                   bars={bars}
                   theme={theme}
@@ -637,6 +880,7 @@ export function App() {
           quote={quote}
           bars={bars}
           summary={summary}
+          summaryBasis={payload?.source.includes('Sample') ? 'Sample · Daily' : 'Daily · Stationary'}
           patterns={patterns}
           srLevels={srLevels}
           stats={stats}
@@ -661,6 +905,15 @@ export function App() {
           </span>
           {payload && <span>Updated {formatRelativeTime(payload.fetchedAt)}</span>}
           {bars.length > 0 && <span className="font-mono">{bars.length} bars</span>}
+          {loadingHistory && (
+            <span className="flex items-center gap-1 text-accent">
+              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+              Loading history…
+            </span>
+          )}
+          {!loadingHistory && !hasMoreLeft && bars.length > 0 && (
+            <span className="text-fg-subtle/80">Earliest data</span>
+          )}
           {activeTool !== 'cursor' && (
             <span className="text-accent font-medium">
               Drawing: {activeTool} (Esc to cancel)

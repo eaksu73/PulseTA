@@ -12,7 +12,9 @@ import {
   createChart,
   createSeriesMarkers,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
   type LogicalRange,
   type SeriesMarker,
   type SeriesType,
@@ -40,6 +42,7 @@ interface CompareSeriesData {
 }
 
 interface MainChartProps {
+  datasetKey: string;
   symbol: string;
   bars: Bar[];
   chartType: ChartType;
@@ -63,6 +66,7 @@ interface MainChartProps {
   onToolComplete: () => void;
   onTimeSelectionChange: (sel: TimeRangeSelection | null) => void;
   onRangeSelectComplete: () => void;
+  onUserInteract: () => void;
   onConfigureIndicator: (uid: string) => void;
   onRemoveIndicator: (uid: string) => void;
   onClearCompare: () => void;
@@ -71,8 +75,9 @@ interface MainChartProps {
     chart: IChartApi | null,
     series: ISeriesApi<SeriesType> | null,
     valueByTime?: Map<number, number>,
+    datasetKey?: string,
   ) => void;
-  onLogicalRangeChange: (sourceId: string, range: LogicalRange | null) => void;
+  onLogicalRangeChange: (sourceId: string, range: LogicalRange | null, datasetKey?: string) => void;
   onHoverTime: (sourceId: string, time: Time | null) => void;
   resetSignal: number;
 }
@@ -84,6 +89,7 @@ function mapLineStyle(s?: 'solid' | 'dashed' | 'dotted'): LineStyle {
 }
 
 export function MainChart({
+  datasetKey,
   symbol,
   bars,
   chartType,
@@ -107,6 +113,7 @@ export function MainChart({
   onToolComplete,
   onTimeSelectionChange,
   onRangeSelectComplete,
+  onUserInteract,
   onConfigureIndicator,
   onRemoveIndicator,
   onClearCompare,
@@ -117,23 +124,49 @@ export function MainChart({
 }: MainChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const aliveChartRef = useRef<IChartApi | null>(null);
+  const mainSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
+  const volSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
+  const cmpSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
+  const overlaySeriesRef = useRef<Map<string, ISeriesApi<SeriesType>>>(new Map());
+  const overlayPriceLinesRef = useRef<Map<string, IPriceLine[]>>(new Map());
+  const markersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const barMapRef = useRef<Map<number, Bar>>(new Map());
+  const closeMapRef = useRef<Map<number, number>>(new Map());
+  const lastDatasetKeyRef = useRef<string>('');
+  const currentDatasetKeyRef = useRef<string>(datasetKey);
+  currentDatasetKeyRef.current = datasetKey;
+  const lastFirstTimeRef = useRef<number | null>(null);
+  const hasFittedRef = useRef<boolean>(false);
+  const suppressRangeSyncRef = useRef<boolean>(false);
+  const compareSymbol = compare?.symbol || '';
+
   const [chartState, setChartState] = useState<{ chart: IChartApi | null; series: ISeriesApi<SeriesType> | null }>({
     chart: null,
     series: null,
   });
-  const isAlive = () => aliveChartRef.current != null && aliveChartRef.current === chartState.chart;
   const [hoveredBar, setHoveredBar] = useState<Bar | null>(null);
+
+  const isAlive = () => aliveChartRef.current != null && aliveChartRef.current === chartState.chart;
 
   const displayBars = useMemo(
     () => (chartType === 'heikin-ashi' ? toHeikinAshi(bars) : bars),
     [bars, chartType],
   );
 
+  // Keep latest maps updated for crosshair handler without recreating chart
   const activeBar = hoveredBar || (displayBars.length ? displayBars[displayBars.length - 1] : null);
   const barChange = activeBar ? activeBar.close - activeBar.open : 0;
   const barChangePct = activeBar && activeBar.open ? (barChange / activeBar.open) * 100 : 0;
 
-  // Build chart & series
+  // Keep latest callbacks in refs so chart listeners never close over stale handlers
+  const onLogicalRangeChangeRef = useRef(onLogicalRangeChange);
+  const onHoverTimeRef = useRef(onHoverTime);
+  useEffect(() => {
+    onLogicalRangeChangeRef.current = onLogicalRangeChange;
+    onHoverTimeRef.current = onHoverTime;
+  }, [onLogicalRangeChange, onHoverTime]);
+
+  // 1. Create / recreate chart instance ONLY on structural changes (never on backfill bar merges)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -178,7 +211,7 @@ export function MainChart({
         },
       },
       leftPriceScale: {
-        visible: Boolean(compare),
+        visible: Boolean(compareSymbol),
         borderColor: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.10)',
       },
       timeScale: {
@@ -192,11 +225,11 @@ export function MainChart({
       handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
     });
 
-    let mainSeries: ISeriesApi<SeriesType>;
     const precision = Math.max(2, priceHint);
     const minMove = Number((1 / Math.pow(10, precision)).toFixed(precision));
     const priceFormat = { type: 'price' as const, precision, minMove };
 
+    let mainSeries: ISeriesApi<SeriesType>;
     if (chartType === 'candlestick' || chartType === 'heikin-ashi') {
       mainSeries = chart.addSeries(CandlestickSeries, {
         upColor,
@@ -207,9 +240,6 @@ export function MainChart({
         wickDownColor: downColor,
         priceFormat,
       });
-      mainSeries.setData(
-        displayBars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })),
-      );
     } else if (chartType === 'hollow') {
       mainSeries = chart.addSeries(CandlestickSeries, {
         upColor: 'transparent',
@@ -220,25 +250,10 @@ export function MainChart({
         wickDownColor: downColor,
         priceFormat,
       });
-      mainSeries.setData(
-        displayBars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })),
-      );
     } else if (chartType === 'bar') {
-      mainSeries = chart.addSeries(BarSeries, {
-        upColor,
-        downColor,
-        priceFormat,
-      });
-      mainSeries.setData(
-        displayBars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })),
-      );
+      mainSeries = chart.addSeries(BarSeries, { upColor, downColor, priceFormat });
     } else if (chartType === 'line') {
-      mainSeries = chart.addSeries(LineSeries, {
-        color: '#3b82f6',
-        lineWidth: 2,
-        priceFormat,
-      });
-      mainSeries.setData(displayBars.map((b) => ({ time: b.time as Time, value: b.close })));
+      mainSeries = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 2, priceFormat });
     } else if (chartType === 'area') {
       mainSeries = chart.addSeries(AreaSeries, {
         lineColor: '#3b82f6',
@@ -247,11 +262,9 @@ export function MainChart({
         bottomColor: isDark ? 'rgba(59,130,246,0.01)' : 'rgba(37,99,235,0.01)',
         priceFormat,
       });
-      mainSeries.setData(displayBars.map((b) => ({ time: b.time as Time, value: b.close })));
     } else {
-      const baseValue = displayBars[0]?.close ?? 0;
       mainSeries = chart.addSeries(BaselineSeries, {
-        baseValue: { type: 'price', price: baseValue },
+        baseValue: { type: 'price', price: bars[0]?.close ?? 0 },
         topLineColor: upColor,
         topFillColor1: isDark ? 'rgba(34,197,94,0.24)' : 'rgba(22,163,74,0.18)',
         topFillColor2: 'rgba(34,197,94,0.01)',
@@ -261,137 +274,49 @@ export function MainChart({
         lineWidth: 2,
         priceFormat,
       });
-      mainSeries.setData(displayBars.map((b) => ({ time: b.time as Time, value: b.close })));
     }
 
-    // Subtle built-in volume histogram on main chart
-    if (showVolumeOverlay && bars.length > 0) {
-      const volSeries = chart.addSeries(HistogramSeries, {
+    let volSeries: ISeriesApi<SeriesType> | null = null;
+    if (showVolumeOverlay) {
+      volSeries = chart.addSeries(HistogramSeries, {
         priceFormat: { type: 'volume' },
         priceScaleId: 'vol',
         priceLineVisible: false,
         lastValueVisible: false,
       });
-      chart.priceScale('vol').applyOptions({
-        scaleMargins: { top: 0.84, bottom: 0 },
-      });
-      volSeries.setData(
-        bars.map((b) => ({
-          time: b.time as Time,
-          value: b.volume,
-          color: b.close >= b.open ? 'rgba(34,197,94,0.26)' : 'rgba(239,68,68,0.26)',
-        })),
-      );
+      chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
     }
 
-    // Overlay technical indicators
-    for (const ov of overlays) {
-      for (const plot of ov.plots) {
-        const s = chart.addSeries(LineSeries, {
-          color: plot.color,
-          lineWidth: plot.lineWidth || 2,
-          lineStyle: mapLineStyle(plot.lineStyle),
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        const data = bars.map((b, i) => {
-          const v = plot.values[i];
-          if (v == null || !Number.isFinite(v)) {
-            return { time: b.time as Time };
-          }
-          return {
-            time: b.time as Time,
-            value: v,
-            ...(plot.colors?.[i] ? { color: plot.colors[i] } : {}),
-          };
-        });
-        s.setData(data);
-      }
-      if (ov.levels) {
-        for (const lvl of ov.levels) {
-          mainSeries.createPriceLine({
-            price: lvl.value,
-            color: lvl.color || 'rgba(148,163,184,0.4)',
-            lineWidth: 1,
-            lineStyle: mapLineStyle(lvl.style),
-            axisLabelVisible: true,
-            title: lvl.label || '',
-          });
-        }
-      }
-    }
+    mainSeriesRef.current = mainSeries;
+    volSeriesRef.current = volSeries;
+    cmpSeriesRef.current = null;
+    overlaySeriesRef.current = new Map();
+    overlayPriceLinesRef.current = new Map();
+    markersApiRef.current = null;
+    hasFittedRef.current = false;
+    lastFirstTimeRef.current = null;
 
-    // Comparison normalized % line overlay
-    if (compare && compare.bars.length > 0 && bars.length > 0) {
-      const startTime = bars[0].time;
-      const cmpFiltered = compare.bars.filter((b) => b.time >= startTime);
-      const base = cmpFiltered[0]?.close;
-      if (base && base > 0) {
-        const cmpSeries = chart.addSeries(LineSeries, {
-          color: compare.color,
-          lineWidth: 2,
-          priceScaleId: 'left',
-          priceLineVisible: false,
-          lastValueVisible: true,
-          priceFormat: { type: 'percent', precision: 2 },
-        });
-        cmpSeries.setData(
-          cmpFiltered.map((b) => ({ time: b.time as Time, value: ((b.close - base) / base) * 100 })),
-        );
-      }
-    }
-
-    // Candlestick pattern markers
-    if (showPatterns && patterns.length > 0) {
-      const markers: SeriesMarker<Time>[] = patterns
-        .slice(-40)
-        .map((pm) => ({
-          time: pm.time as Time,
-          position: pm.direction === 'bullish' ? 'belowBar' : 'aboveBar',
-          color: pm.direction === 'bullish' ? upColor : pm.direction === 'bearish' ? downColor : '#f59e0b',
-          shape: pm.direction === 'bullish' ? 'arrowUp' : pm.direction === 'bearish' ? 'arrowDown' : 'circle',
-          text: pm.shortName,
-        }))
-        .sort((a, b) => Number(a.time) - Number(b.time)) as SeriesMarker<Time>[];
-      createSeriesMarkers(mainSeries, markers);
-    }
-
-    chart.timeScale().fitContent();
-
-    const barMap = new Map<number, Bar>(displayBars.map((b) => [b.time, b]));
-    const closeMap = new Map<number, number>(displayBars.map((b) => [b.time, b.close]));
     let disposed = false;
     chart.subscribeCrosshairMove((param) => {
-      if (disposed) return;
+      if (disposed || aliveChartRef.current !== chart) return;
       if (!param.time) {
         setHoveredBar(null);
-        onHoverTime('main', null);
+        onHoverTimeRef.current('main', null);
         return;
       }
-      onHoverTime('main', param.time);
-      const hit = barMap.get(Number(param.time));
-      setHoveredBar(hit || null);
+      onHoverTimeRef.current('main', param.time);
+      setHoveredBar(barMapRef.current.get(Number(param.time)) || null);
     });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (!disposed) onLogicalRangeChange('main', range);
-    });
-
-    registerChart('main', chart, mainSeries, closeMap);
-    aliveChartRef.current = chart;
-    setChartState({ chart, series: mainSeries });
-
-    // Re-fit once after sibling panes mount so nothing overrides the full visible range
-    const fitRaf = requestAnimationFrame(() => {
-      if (!disposed && aliveChartRef.current === chart) {
-        try {
-          chart.timeScale().fitContent();
-        } catch {
-          // ignore
-        }
+      if (!disposed && aliveChartRef.current === chart && !suppressRangeSyncRef.current) {
+        onLogicalRangeChangeRef.current('main', range, currentDatasetKeyRef.current);
       }
     });
+
+    aliveChartRef.current = chart;
+    registerChart('main', chart, mainSeries, closeMapRef.current, currentDatasetKeyRef.current);
+    setChartState({ chart, series: mainSeries });
 
     const ro = new ResizeObserver((entries) => {
       const cr = entries[0]?.contentRect;
@@ -407,8 +332,13 @@ export function MainChart({
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(fitRaf);
       aliveChartRef.current = null;
+      mainSeriesRef.current = null;
+      volSeriesRef.current = null;
+      cmpSeriesRef.current = null;
+      overlaySeriesRef.current.clear();
+      overlayPriceLinesRef.current.clear();
+      markersApiRef.current = null;
       ro.disconnect();
       registerChart('main', null, null);
       setChartState({ chart: null, series: null });
@@ -419,12 +349,209 @@ export function MainChart({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayBars, chartType, theme, intraday, showVolumeOverlay, overlays, showPatterns, patterns, compare, priceHint]);
+  }, [chartType, theme, intraday, showVolumeOverlay, priceHint, compareSymbol]);
+
+  // 2. Update series data IN PLACE (preserves scroll/zoom seamlessly on left-prepend / right-append)
+  useEffect(() => {
+    const chart = aliveChartRef.current;
+    const mainSeries = mainSeriesRef.current;
+    if (!chart || !mainSeries || displayBars.length === 0) return;
+
+    const isSameDataset = lastDatasetKeyRef.current === datasetKey;
+    const prevFirstTime = lastFirstTimeRef.current;
+    const prevRange = isSameDataset && hasFittedRef.current ? chart.timeScale().getVisibleLogicalRange() : null;
+
+    let prependedCount = 0;
+    if (isSameDataset && prevFirstTime != null) {
+      for (let i = 0; i < displayBars.length; i++) {
+        if (displayBars[i].time < prevFirstTime) prependedCount++;
+        else break;
+      }
+    }
+
+    // Update hover maps in place (same Map object so registerChart stays current)
+    barMapRef.current.clear();
+    closeMapRef.current.clear();
+    for (const b of displayBars) {
+      barMapRef.current.set(b.time, b);
+      closeMapRef.current.set(b.time, b.close);
+    }
+
+    suppressRangeSyncRef.current = true;
+    try {
+      if (chartType === 'line' || chartType === 'area' || chartType === 'baseline') {
+        if (chartType === 'baseline') {
+          mainSeries.applyOptions({ baseValue: { type: 'price', price: displayBars[0].close } });
+        }
+        mainSeries.setData(displayBars.map((b) => ({ time: b.time as Time, value: b.close })));
+      } else {
+        mainSeries.setData(
+          displayBars.map((b) => ({ time: b.time as Time, open: b.open, high: b.high, low: b.low, close: b.close })),
+        );
+      }
+
+      if (volSeriesRef.current) {
+        volSeriesRef.current.setData(
+          bars.map((b) => ({
+            time: b.time as Time,
+            value: b.volume,
+            color: b.close >= b.open ? 'rgba(34,197,94,0.26)' : 'rgba(239,68,68,0.26)',
+          })),
+        );
+      }
+
+      // Sync overlay line series in place
+      const activePlotKeys = new Set<string>();
+      const activeLevelUids = new Set<string>();
+      for (const ov of overlays) {
+        for (const plot of ov.plots) {
+          const fullKey = `${ov.uid}:${plot.key}`;
+          activePlotKeys.add(fullKey);
+          let s = overlaySeriesRef.current.get(fullKey);
+          if (!s) {
+            s = chart.addSeries(LineSeries, {
+              color: plot.color,
+              lineWidth: plot.lineWidth || 2,
+              lineStyle: mapLineStyle(plot.lineStyle),
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            });
+            overlaySeriesRef.current.set(fullKey, s);
+          } else {
+            s.applyOptions({
+              color: plot.color,
+              lineWidth: plot.lineWidth || 2,
+              lineStyle: mapLineStyle(plot.lineStyle),
+            });
+          }
+          s.setData(
+            bars.map((b, i) => {
+              const v = plot.values[i];
+              if (v == null || !Number.isFinite(v)) return { time: b.time as Time };
+              return {
+                time: b.time as Time,
+                value: v,
+                ...(plot.colors?.[i] ? { color: plot.colors[i] } : {}),
+              };
+            }),
+          );
+        }
+
+        if (ov.levels) {
+          activeLevelUids.add(ov.uid);
+          const oldLines = overlayPriceLinesRef.current.get(ov.uid) || [];
+          for (const pl of oldLines) {
+            try { mainSeries.removePriceLine(pl); } catch { /* ignore */ }
+          }
+          const created = ov.levels.map((lvl) =>
+            mainSeries.createPriceLine({
+              price: lvl.value,
+              color: lvl.color || 'rgba(148,163,184,0.4)',
+              lineWidth: 1,
+              lineStyle: mapLineStyle(lvl.style),
+              axisLabelVisible: true,
+              title: lvl.label || '',
+            }),
+          );
+          overlayPriceLinesRef.current.set(ov.uid, created);
+        }
+      }
+
+      // Remove deleted overlay series / price lines
+      for (const [k, s] of overlaySeriesRef.current.entries()) {
+        if (!activePlotKeys.has(k)) {
+          try { chart.removeSeries(s); } catch { /* ignore */ }
+          overlaySeriesRef.current.delete(k);
+        }
+      }
+      for (const [uid, lines] of overlayPriceLinesRef.current.entries()) {
+        if (!activeLevelUids.has(uid)) {
+          for (const pl of lines) {
+            try { mainSeries.removePriceLine(pl); } catch { /* ignore */ }
+          }
+          overlayPriceLinesRef.current.delete(uid);
+        }
+      }
+
+      // Compare line series
+      if (compare && compare.bars.length > 0 && bars.length > 0) {
+        const startTime = bars[0].time;
+        const cmpFiltered = compare.bars.filter((b) => b.time >= startTime);
+        const base = cmpFiltered[0]?.close;
+        if (base && base > 0) {
+          if (!cmpSeriesRef.current) {
+            cmpSeriesRef.current = chart.addSeries(LineSeries, {
+              color: compare.color,
+              lineWidth: 2,
+              priceScaleId: 'left',
+              priceLineVisible: false,
+              lastValueVisible: true,
+              priceFormat: { type: 'percent', precision: 2 },
+            });
+          }
+          cmpSeriesRef.current.setData(
+            cmpFiltered.map((b) => ({ time: b.time as Time, value: ((b.close - base) / base) * 100 })),
+          );
+        }
+      } else if (cmpSeriesRef.current) {
+        try { chart.removeSeries(cmpSeriesRef.current); } catch { /* ignore */ }
+        cmpSeriesRef.current = null;
+      }
+
+      // Candlestick pattern markers
+      const upColor = theme === 'dark' ? '#22c55e' : '#16a34a';
+      const downColor = theme === 'dark' ? '#ef4444' : '#dc2626';
+      const markers: SeriesMarker<Time>[] =
+        showPatterns && patterns.length > 0
+          ? (patterns
+              .slice(-40)
+              .map((pm) => ({
+                time: pm.time as Time,
+                position: pm.direction === 'bullish' ? 'belowBar' : 'aboveBar',
+                color: pm.direction === 'bullish' ? upColor : pm.direction === 'bearish' ? downColor : '#f59e0b',
+                shape: pm.direction === 'bullish' ? 'arrowUp' : pm.direction === 'bearish' ? 'arrowDown' : 'circle',
+                text: pm.shortName,
+              }))
+              .sort((a, b) => Number(a.time) - Number(b.time)) as SeriesMarker<Time>[])
+          : [];
+      if (!markersApiRef.current) {
+        markersApiRef.current = createSeriesMarkers(mainSeries, markers);
+      } else {
+        markersApiRef.current.setMarkers(markers);
+      }
+
+      // Preserve exact viewport on prepend; fit cleanly to full new dataset on switch
+      if (!isSameDataset || !hasFittedRef.current) {
+        const fullRange = { from: -0.5, to: displayBars.length - 0.5 + 5 } as LogicalRange;
+        chart.timeScale().setVisibleLogicalRange(fullRange);
+        hasFittedRef.current = true;
+      } else if (prependedCount > 0 && prevRange) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: prevRange.from + prependedCount,
+          to: prevRange.to + prependedCount,
+        });
+      }
+
+      lastDatasetKeyRef.current = datasetKey;
+      lastFirstTimeRef.current = displayBars[0].time;
+      registerChart('main', chart, mainSeries, closeMapRef.current, datasetKey);
+    } finally {
+      suppressRangeSyncRef.current = false;
+    }
+
+    // Notify parent with updated logical range right after initial fit or prepend shift
+    const finalRange = !isSameDataset
+      ? ({ from: 0, to: displayBars.length - 1 } as LogicalRange)
+      : chart.timeScale().getVisibleLogicalRange();
+    if (finalRange) onLogicalRangeChangeRef.current('main', finalRange, datasetKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, compare, chartType, theme, showVolumeOverlay, priceHint]);
 
   // Dynamically toggle bottom time axis visibility without recreating the chart
   useEffect(() => {
-    const chart = chartState.chart;
-    if (!chart || aliveChartRef.current !== chart) return;
+    const chart = aliveChartRef.current;
+    if (!chart) return;
     try {
       chart.applyOptions({
         timeScale: { visible: showTimeAxis },
@@ -437,36 +564,35 @@ export function MainChart({
 
   // Disable chart drag-panning temporarily while in explicit Range Select mode
   useEffect(() => {
-    const chart = chartState.chart;
-    if (!chart || aliveChartRef.current !== chart) return;
+    const chart = aliveChartRef.current;
+    if (!chart) return;
     try {
-      chart.applyOptions({
-        handleScroll: { pressedMouseMove: !rangeSelectMode },
-      });
+      chart.applyOptions({ handleScroll: { pressedMouseMove: !rangeSelectMode } });
     } catch {
-      // ignore if chart already disposed
+      // ignore
     }
   }, [rangeSelectMode, chartState.chart]);
 
   // Reset / Fit view trigger
   useEffect(() => {
-    if (resetSignal > 0 && chartState.chart) {
-      chartState.chart.timeScale().fitContent();
+    if (resetSignal > 0 && aliveChartRef.current) {
+      aliveChartRef.current.timeScale().fitContent();
     }
-  }, [resetSignal, chartState.chart]);
+  }, [resetSignal]);
 
   // Scroll to specific timestamp when user clicks a pattern in drawer
   useEffect(() => {
-    if (!focusTime || !chartState.chart || bars.length === 0) return;
+    const chart = aliveChartRef.current;
+    if (!focusTime || !chart || bars.length === 0) return;
     const idx = bars.findIndex((b) => b.time >= focusTime);
     if (idx >= 0) {
       const span = 45;
-      chartState.chart.timeScale().setVisibleLogicalRange({
+      chart.timeScale().setVisibleLogicalRange({
         from: Math.max(0, idx - span / 2),
         to: Math.min(bars.length - 1 + 4, idx + span / 2),
       });
     }
-  }, [focusTime, chartState.chart, bars]);
+  }, [focusTime, bars]);
 
   return (
     <div className="relative flex-1 min-h-[260px] w-full overflow-hidden bg-bg">
@@ -565,7 +691,14 @@ export function MainChart({
         )}
       </div>
 
-      <div ref={containerRef} className="w-full h-full" />
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        onPointerDown={() => {
+          if (activeTool === 'cursor' && !rangeSelectMode) onUserInteract();
+        }}
+        onWheel={() => onUserInteract()}
+      />
 
       <DrawingOverlay
         chart={chartState.chart}
