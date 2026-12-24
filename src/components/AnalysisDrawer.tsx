@@ -1,0 +1,553 @@
+import { useState } from 'react';
+import { Trash2, X } from 'lucide-react';
+import type {
+  MiniQuote,
+  PatternMatch,
+  PivotMethod,
+  QuoteMeta,
+  RiskStats,
+  SignalAction,
+  SupportResistanceLevel,
+  TechnicalSummary,
+} from '../types/market';
+import { computePivotLevels } from '../ta/analysis';
+import type { Bar } from '../types/market';
+import { formatPercent, formatPrice, formatVolume } from '../utils/format';
+
+interface AnalysisDrawerProps {
+  open: boolean;
+  quote: QuoteMeta | null;
+  bars: Bar[];
+  summary: TechnicalSummary | null;
+  patterns: PatternMatch[];
+  srLevels: SupportResistanceLevel[];
+  stats: RiskStats | null;
+  watchlistQuotes: MiniQuote[];
+  activeSymbol: string;
+  onClose: () => void;
+  onFocusPattern: (time: number) => void;
+  onSelectSymbol: (symbol: string) => void;
+  onRemoveWatch: (symbol: string) => void;
+}
+
+type TabId = 'summary' | 'signals' | 'stats' | 'watchlist';
+
+function ratingColor(rating: TechnicalSummary['rating']): string {
+  switch (rating) {
+    case 'Strong Buy': return '#16a34a';
+    case 'Buy': return '#22c55e';
+    case 'Strong Sell': return '#dc2626';
+    case 'Sell': return '#ef4444';
+    default: return '#94a3b8';
+  }
+}
+
+function ActionBadge({ action }: { action: SignalAction }) {
+  const cls =
+    action === 'Buy'
+      ? 'bg-bull/15 text-bull'
+      : action === 'Sell'
+        ? 'bg-bear/15 text-bear'
+        : 'bg-surface-2 text-fg-subtle';
+  return (
+    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded uppercase tracking-wide ${cls}`}>
+      {action}
+    </span>
+  );
+}
+
+function RatingGauge({ score, rating }: { score: number; rating: TechnicalSummary['rating'] }) {
+  // score in [-1, 1] -> angle from -90deg (left) to +90deg (right)
+  const clamped = Math.max(-1, Math.min(1, score));
+  const angleDeg = clamped * 80;
+  const color = ratingColor(rating);
+
+  return (
+    <div className="flex flex-col items-center">
+      <svg viewBox="0 0 200 112" className="w-[190px] h-[106px]">
+        <defs>
+          <linearGradient id="taGaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#ef4444" />
+            <stop offset="30%" stopColor="#f97316" />
+            <stop offset="50%" stopColor="#64748b" />
+            <stop offset="70%" stopColor="#4ade80" />
+            <stop offset="100%" stopColor="#16a34a" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M 20 96 A 80 80 0 0 1 180 96"
+          fill="none"
+          stroke="url(#taGaugeGrad)"
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        <g transform={`translate(100 96) rotate(${angleDeg})`}>
+          <line x1="0" y1="0" x2="0" y2="-66" stroke={color} strokeWidth="3" strokeLinecap="round" />
+          <circle cx="0" cy="0" r="6" fill={color} />
+        </g>
+      </svg>
+      <div className="text-sm font-bold tracking-tight -mt-2" style={{ color }}>
+        {rating}
+      </div>
+    </div>
+  );
+}
+
+function MiniSparkline({ data, positive }: { data: number[]; positive: boolean }) {
+  if (data.length < 2) return null;
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const span = Math.max(0.0001, max - min);
+  const w = 52;
+  const h = 18;
+  const pts = data
+    .map((v, i) => {
+      const x = (i / (data.length - 1)) * w;
+      const y = h - ((v - min) / span) * h;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg width={w} height={h} className="shrink-0 overflow-visible">
+      <polyline
+        fill="none"
+        stroke={positive ? '#22c55e' : '#ef4444'}
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+        points={pts}
+      />
+    </svg>
+  );
+}
+
+export function AnalysisDrawer({
+  open,
+  quote,
+  bars,
+  summary,
+  patterns,
+  srLevels,
+  stats,
+  watchlistQuotes,
+  activeSymbol,
+  onClose,
+  onFocusPattern,
+  onSelectSymbol,
+  onRemoveWatch,
+}: AnalysisDrawerProps) {
+  const [tab, setTab] = useState<TabId>('summary');
+  const [pivotMethod, setPivotMethod] = useState<PivotMethod>('standard');
+  const [signalFilter, setSignalFilter] = useState<'all' | 'oscillator' | 'ma'>('all');
+
+  if (!open) return null;
+
+  const priceHint = quote?.priceHint ?? 2;
+  const pivots = computePivotLevels(bars, pivotMethod);
+
+  return (
+    <aside className="w-[310px] max-w-[92vw] shrink-0 bg-surface border-l border-border flex flex-col z-20 overflow-hidden">
+      {/* Header Tabs */}
+      <div className="flex items-center justify-between px-2 pt-2 pb-0 border-b border-border shrink-0">
+        <div className="flex items-center gap-0.5">
+          {(
+            [
+              { id: 'summary', label: 'Summary' },
+              { id: 'signals', label: 'Signals' },
+              { id: 'stats', label: 'Stats' },
+              { id: 'watchlist', label: 'Watch' },
+            ] as { id: TabId; label: string }[]
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-2.5 py-2 text-[11px] font-semibold border-b-2 transition-colors ${
+                tab === t.id
+                  ? 'border-accent text-accent'
+                  : 'border-transparent text-fg-muted hover:text-fg'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 mb-1 rounded-md hover:bg-surface-hover text-fg-subtle hover:text-fg"
+          title="Close panel"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Tab Body */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {tab === 'summary' && (
+          <>
+            {summary ? (
+              <>
+                <div className="rounded-xl bg-surface-2/60 border border-border p-3 flex flex-col items-center">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-1">
+                    Technical Consensus
+                  </div>
+                  <RatingGauge score={summary.score} rating={summary.rating} />
+                  <div className="grid grid-cols-3 gap-4 w-full mt-2 pt-2 border-t border-border text-center">
+                    <div>
+                      <div className="text-xs font-mono font-semibold text-bear">{summary.sellCount}</div>
+                      <div className="text-[10px] text-fg-subtle">Sell</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-mono font-semibold text-fg-muted">{summary.neutralCount}</div>
+                      <div className="text-[10px] text-fg-subtle">Neutral</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-mono font-semibold text-bull">{summary.buyCount}</div>
+                      <div className="text-[10px] text-fg-subtle">Buy</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Group pills */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-surface-2/50 border border-border p-2.5 text-center">
+                    <div className="text-[10px] text-fg-subtle">Oscillators</div>
+                    <div
+                      className="text-xs font-bold mt-0.5"
+                      style={{ color: ratingColor(summary.oscillators.rating) }}
+                    >
+                      {summary.oscillators.rating}
+                    </div>
+                    <div className="text-[10px] font-mono text-fg-subtle mt-1">
+                      <span className="text-bear">{summary.oscillators.sell}</span> /{' '}
+                      {summary.oscillators.neutral} /{' '}
+                      <span className="text-bull">{summary.oscillators.buy}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-surface-2/50 border border-border p-2.5 text-center">
+                    <div className="text-[10px] text-fg-subtle">Moving Avgs</div>
+                    <div
+                      className="text-xs font-bold mt-0.5"
+                      style={{ color: ratingColor(summary.movingAverages.rating) }}
+                    >
+                      {summary.movingAverages.rating}
+                    </div>
+                    <div className="text-[10px] font-mono text-fg-subtle mt-1">
+                      <span className="text-bear">{summary.movingAverages.sell}</span> /{' '}
+                      {summary.movingAverages.neutral} /{' '}
+                      <span className="text-bull">{summary.movingAverages.buy}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter + Signal Table */}
+                <div>
+                  <div className="flex items-center gap-1 mb-2">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'oscillator', label: 'Oscillators' },
+                        { id: 'ma', label: 'MAs' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSignalFilter(f.id)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                          signalFilter === f.id
+                            ? 'bg-accent-soft text-accent'
+                            : 'text-fg-subtle hover:text-fg hover:bg-surface-hover'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+                    {[
+                      ...(signalFilter !== 'ma' ? summary.oscillators.items : []),
+                      ...(signalFilter !== 'oscillator' ? summary.movingAverages.items : []),
+                    ].map((it) => (
+                      <div
+                        key={it.name}
+                        className="flex items-center justify-between px-2.5 py-1.5 text-[11px] bg-surface hover:bg-surface-2/60"
+                      >
+                        <span className="text-fg-muted">{it.name}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-fg">{it.displayValue}</span>
+                          <ActionBadge action={it.action} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-fg-subtle text-center py-8">
+                Need at least 20 bars to compute consensus ratings.
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'signals' && (
+          <>
+            {/* Key Support & Resistance */}
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                Support &amp; Resistance Zones
+              </div>
+              {srLevels.length === 0 ? (
+                <div className="text-[11px] text-fg-subtle py-2">No clustered swing levels detected in this range.</div>
+              ) : (
+                <div className="space-y-1">
+                  {srLevels.map((lvl, idx) => (
+                    <div
+                      key={`${lvl.type}-${idx}`}
+                      className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-surface-2/50 border border-border text-[11px]"
+                    >
+                      <span
+                        className={`text-[10px] font-semibold uppercase ${
+                          lvl.type === 'resistance' ? 'text-bear' : 'text-bull'
+                        }`}
+                      >
+                        {lvl.type === 'resistance' ? 'Res' : 'Sup'} · {lvl.touches}x
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-fg">
+                        {formatPrice(lvl.price, priceHint)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pivot Points Table */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  Pivot Points
+                </span>
+                <select
+                  value={pivotMethod}
+                  onChange={(e) => setPivotMethod(e.target.value as PivotMethod)}
+                  className="h-6 px-1.5 rounded bg-surface-2 border border-border text-[10px] text-fg outline-none"
+                >
+                  <option value="standard" className="bg-surface">Standard</option>
+                  <option value="fibonacci" className="bg-surface">Fibonacci</option>
+                  <option value="camarilla" className="bg-surface">Camarilla</option>
+                  <option value="woodie" className="bg-surface">Woodie</option>
+                </select>
+              </div>
+              {pivots && (
+                <div className="rounded-xl border border-border divide-y divide-border overflow-hidden text-[11px]">
+                  {[...pivots.resistances].reverse().map((r) => (
+                    <div key={r.label} className="flex justify-between px-2.5 py-1.5">
+                      <span className="text-bear font-mono">{r.label}</span>
+                      <span className="font-mono tabular-nums text-fg">{formatPrice(r.value, priceHint)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between px-2.5 py-1.5 bg-warn/10">
+                    <span className="text-warn font-mono font-semibold">Pivot</span>
+                    <span className="font-mono font-semibold tabular-nums text-warn">
+                      {formatPrice(pivots.pivot, priceHint)}
+                    </span>
+                  </div>
+                  {pivots.supports.map((s) => (
+                    <div key={s.label} className="flex justify-between px-2.5 py-1.5">
+                      <span className="text-bull font-mono">{s.label}</span>
+                      <span className="font-mono tabular-nums text-fg">{formatPrice(s.value, priceHint)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Candlestick Patterns */}
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                Recent Candlestick Patterns ({patterns.length})
+              </div>
+              {patterns.length === 0 ? (
+                <div className="text-[11px] text-fg-subtle py-2">No classic patterns detected.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {[...patterns]
+                    .reverse()
+                    .slice(0, 12)
+                    .map((p, idx) => (
+                      <button
+                        key={`${p.time}-${p.name}-${idx}`}
+                        type="button"
+                        onClick={() => onFocusPattern(p.time)}
+                        className="w-full text-left px-2.5 py-2 rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-fg">{p.name}</span>
+                          <span
+                            className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+                              p.direction === 'bullish'
+                                ? 'bg-bull/15 text-bull'
+                                : p.direction === 'bearish'
+                                  ? 'bg-bear/15 text-bear'
+                                  : 'bg-warn/15 text-warn'
+                            }`}
+                          >
+                            {p.direction}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-fg-subtle mt-0.5 flex justify-between">
+                          <span>{new Date(p.time * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' })}</span>
+                          <span className="font-mono">★{p.reliability}</span>
+                        </div>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {tab === 'stats' && stats && (
+          <div className="space-y-3">
+            {/* 52-Week Range Bar */}
+            {quote?.fiftyTwoWeekLow != null && quote?.fiftyTwoWeekHigh != null && stats.rangePosition52W != null && (
+              <div className="rounded-xl bg-surface-2/60 border border-border p-3">
+                <div className="flex justify-between text-[10px] text-fg-subtle mb-1.5">
+                  <span>52-Week Range</span>
+                  <span className="font-mono text-fg-muted">{stats.rangePosition52W.toFixed(0)}%</span>
+                </div>
+                <div className="relative h-2 rounded-full bg-surface overflow-hidden border border-border">
+                  <div
+                    className="h-full bg-accent rounded-full"
+                    style={{ width: `${stats.rangePosition52W}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] font-mono text-fg-muted mt-1.5 tabular-nums">
+                  <span>{formatPrice(quote.fiftyTwoWeekLow, priceHint)}</span>
+                  <span>{formatPrice(quote.fiftyTwoWeekHigh, priceHint)}</span>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <StatCard
+                label="Period Return"
+                value={formatPercent(stats.periodReturnPct)}
+                tone={stats.periodReturnPct >= 0 ? 'bull' : 'bear'}
+              />
+              <StatCard
+                label="Ann. Return"
+                value={formatPercent(stats.annualizedReturnPct)}
+                tone={stats.annualizedReturnPct >= 0 ? 'bull' : 'bear'}
+              />
+              <StatCard label="Ann. Volatility" value={`${stats.annualizedVolPct.toFixed(1)}%`} />
+              <StatCard
+                label="Max Drawdown"
+                value={formatPercent(stats.maxDrawdownPct)}
+                tone="bear"
+              />
+              <StatCard
+                label="Sharpe (est.)"
+                value={stats.sharpeRatio.toFixed(2)}
+                tone={stats.sharpeRatio >= 1 ? 'bull' : stats.sharpeRatio < 0 ? 'bear' : 'neutral'}
+              />
+              <StatCard label="Green Bars" value={`${stats.greenDayPct.toFixed(1)}%`} />
+              <StatCard label="Best Bar" value={formatPercent(stats.bestBarPct)} tone="bull" />
+              <StatCard label="Worst Bar" value={formatPercent(stats.worstBarPct)} tone="bear" />
+              <StatCard label="Avg Volume" value={formatVolume(stats.avgVolume)} />
+              <StatCard
+                label="Rel. Volume"
+                value={`${stats.relativeVolume.toFixed(2)}x`}
+                tone={stats.relativeVolume >= 1.5 ? 'bull' : 'neutral'}
+              />
+              <StatCard
+                label="ATR (14) %"
+                value={stats.atrPct != null ? `${stats.atrPct.toFixed(2)}%` : '—'}
+              />
+              <StatCard label="Bars Analyzed" value={String(stats.barCount)} />
+            </div>
+          </div>
+        )}
+
+        {tab === 'watchlist' && (
+          <div className="space-y-1.5">
+            {watchlistQuotes.length === 0 ? (
+              <div className="text-xs text-fg-subtle text-center py-8">
+                Star a ticker in the top bar to pin it here.
+              </div>
+            ) : (
+              watchlistQuotes.map((wq) => {
+                const up = wq.changePercent >= 0;
+                const isActive = wq.symbol === activeSymbol;
+                return (
+                  <div
+                    key={wq.symbol}
+                    onClick={() => onSelectSymbol(wq.symbol)}
+                    className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer transition-colors group ${
+                      isActive
+                        ? 'bg-accent-soft border-accent/40'
+                        : 'bg-surface-2/40 hover:bg-surface-hover border-border'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs font-semibold text-fg">{wq.symbol}</div>
+                      <div className="text-[10px] text-fg-subtle truncate max-w-[100px]">{wq.name}</div>
+                    </div>
+
+                    <MiniSparkline data={wq.sparkline} positive={up} />
+
+                    <div className="text-right shrink-0">
+                      <div className="font-mono text-xs font-medium text-fg tabular-nums">
+                        {wq.price != null ? formatPrice(wq.price, wq.priceHint) : '—'}
+                      </div>
+                      <div
+                        className={`font-mono text-[10px] font-medium tabular-nums ${
+                          up ? 'text-bull' : 'text-bear'
+                        }`}
+                      >
+                        {formatPercent(wq.changePercent)}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveWatch(wq.symbol);
+                      }}
+                      className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-bear/15 text-fg-subtle hover:text-bear transition-all"
+                      title="Remove"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function StatCard({
+  label,
+  value,
+  tone = 'neutral',
+}: {
+  label: string;
+  value: string;
+  tone?: 'bull' | 'bear' | 'neutral';
+}) {
+  const valCls =
+    tone === 'bull' ? 'text-bull' : tone === 'bear' ? 'text-bear' : 'text-fg';
+  return (
+    <div className="rounded-xl bg-surface-2/50 border border-border p-2.5">
+      <div className="text-[10px] text-fg-subtle">{label}</div>
+      <div className={`text-xs font-mono font-semibold tabular-nums mt-0.5 ${valCls}`}>{value}</div>
+    </div>
+  );
+}

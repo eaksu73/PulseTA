@@ -1,0 +1,120 @@
+import type { Bar } from '../types/market';
+
+export function formatPrice(value: number | null | undefined, decimals = 2): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const d = value >= 1000 ? 2 : Math.abs(value) < 1 && value !== 0 ? Math.max(decimals, 4) : decimals;
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: d,
+    maximumFractionDigits: d,
+  });
+}
+
+export function formatSignedPrice(value: number | null | undefined, decimals = 2): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export function readableTextColor(hex: string, theme: 'dark' | 'light'): string {
+  if (theme !== 'light') return hex;
+  const map: Record<string, string> = {
+    '#f59e0b': '#b45309',
+    '#eab308': '#a16207',
+    '#facc15': '#a16207',
+    '#22d3ee': '#0e7490',
+    '#38bdf8': '#0369a1',
+    '#a3e635': '#4d7c0f',
+    '#34d399': '#047857',
+    '#22c55e': '#15803d',
+  };
+  return map[hex.toLowerCase()] || hex;
+}
+
+export function formatPercent(value: number | null | undefined, decimals = 2, signed = true): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const sign = signed && value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(decimals)}%`;
+}
+
+export function formatVolume(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const abs = Math.abs(value);
+  if (abs >= 1e12) return `${(value / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return value.toFixed(0);
+}
+
+export function formatDateTime(unixSec: number, intraday: boolean): string {
+  const d = new Date(unixSec * 1000);
+  if (intraday) {
+    return d.toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatShortTime(unixSec: number, intraday: boolean): string {
+  const d = new Date(unixSec * 1000);
+  if (intraday) {
+    return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' });
+}
+
+export function formatRelativeTime(ms: number): string {
+  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diff < 5) return 'just now';
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  return `${Math.floor(diff / 3600)}h ago`;
+}
+
+export function currencySymbol(currency: string): string {
+  switch (currency?.toUpperCase()) {
+    case 'USD': return '$';
+    case 'EUR': return '€';
+    case 'GBP': return '£';
+    case 'JPY': return '¥';
+    case 'CHF': return 'CHF ';
+    case 'CAD': return 'C$';
+    case 'AUD': return 'A$';
+    case 'TRY': return '₺';
+    case 'INR': return '₹';
+    case 'CNY': return '¥';
+    case 'HKD': return 'HK$';
+    default: return currency ? `${currency} ` : '';
+  }
+}
+
+export function exportBarsToCsv(symbol: string, range: string, interval: string, bars: Bar[]): void {
+  const header = 'Date,Open,High,Low,Close,AdjClose,Volume\n';
+  const rows = bars
+    .map((b) => {
+      const iso = new Date(b.time * 1000).toISOString();
+      return `${iso},${b.open},${b.high},${b.low},${b.close},${b.adjClose ?? b.close},${b.volume}`;
+    })
+    .join('\n');
+  const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${symbol.replace(/[^A-Z0-9._-]/gi, '_')}_${range}_${interval}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

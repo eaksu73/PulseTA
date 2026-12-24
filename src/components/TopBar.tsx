@@ -1,0 +1,327 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Moon,
+  PanelRight,
+  RefreshCw,
+  Search,
+  Star,
+  Sun,
+  X,
+} from 'lucide-react';
+import type { QuoteMeta, SearchResult } from '../types/market';
+import { searchSymbols } from '../services/marketApi';
+import { currencySymbol, formatPercent, formatPrice, formatSignedPrice, formatVolume } from '../utils/format';
+
+interface TopBarProps {
+  quote: QuoteMeta | null;
+  symbol: string;
+  loading: boolean;
+  theme: 'dark' | 'light';
+  drawerOpen: boolean;
+  isWatched: boolean;
+  onSelectSymbol: (symbol: string) => void;
+  onToggleTheme: () => void;
+  onToggleDrawer: () => void;
+  onToggleWatch: () => void;
+  onRefresh: () => void;
+}
+
+const QUICK_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SPY', 'BTC-USD', 'EURUSD=X'];
+
+export function TopBar({
+  quote,
+  symbol,
+  loading,
+  theme,
+  drawerOpen,
+  isWatched,
+  onSelectSymbol,
+  onToggleTheme,
+  onToggleDrawer,
+  onToggleWatch,
+  onRefresh,
+}: TopBarProps) {
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+
+  // Keyboard shortcut: / or Cmd/Ctrl+K
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => inputRef.current?.focus(), 0);
+      } else if (e.key === '/' && !isInput) {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => inputRef.current?.focus(), 0);
+      } else if (e.key === 'Escape' && searchOpen) {
+        setSearchOpen(false);
+        setQuery('');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchOpen]);
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Debounced symbol search
+  useEffect(() => {
+    if (!searchOpen) return;
+    if (!query.trim()) {
+      setResults([]);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await searchSymbols(query);
+        setResults(res);
+      } finally {
+        setSearching(false);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [query, searchOpen]);
+
+  const handlePick = (sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    if (!clean) return;
+    setSearchOpen(false);
+    setQuery('');
+    onSelectSymbol(clean);
+  };
+
+  const isUp = (quote?.change ?? 0) >= 0;
+  const curr = currencySymbol(quote?.currency || 'USD');
+  const priceHint = quote?.priceHint ?? 2;
+
+  return (
+    <header className="h-[52px] shrink-0 flex items-center justify-between gap-3 px-3 bg-surface border-b border-border z-30">
+      {/* Left: Brand + Search + Active Quote */}
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 shrink-0 select-none pr-1">
+          <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent">
+            <Activity className="w-4 h-4 stroke-[2.2]" />
+          </div>
+          <span className="font-semibold tracking-tight text-sm hidden sm:inline">
+            Pulse<span className="text-accent">TA</span>
+          </span>
+        </div>
+
+        {/* Ticker Search */}
+        <div ref={wrapperRef} className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(true);
+              setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            className="flex items-center gap-2 h-8 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-sm transition-colors cursor-pointer min-w-[140px] sm:min-w-[180px]"
+          >
+            <Search className="w-3.5 h-3.5 text-fg-subtle shrink-0" />
+            <span className="font-mono font-semibold text-fg tracking-wide">{symbol}</span>
+            <span className="ml-auto hidden sm:inline text-[10px] font-mono text-fg-subtle border border-border rounded px-1">
+              ⌘K
+            </span>
+          </button>
+
+          {searchOpen && (
+            <div className="absolute left-0 top-[calc(100%+6px)] w-[340px] max-w-[90vw] rounded-xl bg-surface border border-border-strong shadow-2xl overflow-hidden z-50">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handlePick(results[0]?.symbol || query);
+                }}
+                className="flex items-center gap-2 px-3 py-2.5 border-b border-border"
+              >
+                <Search className="w-4 h-4 text-accent shrink-0" />
+                <input
+                  ref={inputRef}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search ticker or company (e.g. NVDA, BTC-USD)..."
+                  className="flex-1 bg-transparent text-sm text-fg placeholder:text-fg-subtle outline-none"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="p-0.5 text-fg-subtle hover:text-fg"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </form>
+
+              <div className="max-h-[300px] overflow-y-auto p-1.5">
+                {!query.trim() ? (
+                  <div className="p-2">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-fg-subtle mb-2">
+                      Popular
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_TICKERS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => handlePick(t)}
+                          className="px-2.5 py-1 rounded-md bg-surface-2 hover:bg-accent-soft hover:text-accent text-xs font-mono font-medium transition-colors"
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : searching ? (
+                  <div className="px-3 py-6 text-center text-xs text-fg-subtle">Searching open market symbols…</div>
+                ) : results.length === 0 ? (
+                  <div className="px-3 py-5 text-center text-xs text-fg-subtle">
+                    Press Enter to load <span className="font-mono text-fg">{query.toUpperCase()}</span>
+                  </div>
+                ) : (
+                  results.map((r) => (
+                    <button
+                      key={`${r.symbol}-${r.exchange}`}
+                      type="button"
+                      onClick={() => handlePick(r.symbol)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-surface-hover text-left transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-xs text-fg">{r.symbol}</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle">
+                            {r.type}
+                          </span>
+                        </div>
+                        <div className="text-xs text-fg-muted truncate">{r.name}</div>
+                      </div>
+                      <span className="text-[10px] text-fg-subtle shrink-0">{r.exchange}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Watchlist Star */}
+        <button
+          type="button"
+          onClick={onToggleWatch}
+          className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+            isWatched
+              ? 'border-warn/40 bg-warn/10 text-warn'
+              : 'border-transparent hover:bg-surface-hover text-fg-subtle hover:text-fg'
+          }`}
+          title={isWatched ? 'Remove from watchlist' : 'Add to watchlist'}
+        >
+          <Star className={`w-3.5 h-3.5 ${isWatched ? 'fill-current' : ''}`} />
+        </button>
+
+        {/* Compact Live Quote Strip */}
+        {quote && (
+          <div className="flex items-center gap-3 min-w-0 border-l border-border pl-3">
+            <div className="hidden lg:flex flex-col min-w-0 max-w-[180px]">
+              <span className="text-xs font-medium text-fg truncate leading-tight">{quote.shortName}</span>
+              <span className="text-[10px] text-fg-subtle flex items-center gap-1.5 leading-tight">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    quote.marketState === 'OPEN'
+                      ? 'bg-bull animate-pulse'
+                      : quote.marketState === 'PRE' || quote.marketState === 'POST'
+                        ? 'bg-warn'
+                        : 'bg-fg-subtle'
+                  }`}
+                />
+                {quote.exchangeCode || quote.exchange} · {quote.marketState}
+              </span>
+            </div>
+
+            <div className="flex items-baseline gap-2 shrink-0">
+              <span className="font-mono font-semibold text-base tabular-nums tracking-tight text-fg">
+                {curr}
+                {formatPrice(quote.price, priceHint)}
+              </span>
+              <span
+                className={`font-mono text-xs font-medium tabular-nums ${
+                  isUp ? 'text-bull' : 'text-bear'
+                }`}
+              >
+                {formatSignedPrice(quote.change, priceHint)} ({formatPercent(quote.changePercent)})
+              </span>
+            </div>
+
+            <div className="hidden xl:flex items-center gap-3 text-[11px] text-fg-subtle border-l border-border pl-3">
+              <div>
+                <span className="mr-1">Vol</span>
+                <span className="font-mono text-fg-muted tabular-nums">{formatVolume(quote.volume)}</span>
+              </div>
+              {quote.fiftyTwoWeekLow != null && quote.fiftyTwoWeekHigh != null && (
+                <div>
+                  <span className="mr-1">52W</span>
+                  <span className="font-mono text-fg-muted tabular-nums">
+                    {formatPrice(quote.fiftyTwoWeekLow, priceHint)}–{formatPrice(quote.fiftyTwoWeekHigh, priceHint)}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Right Controls */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors disabled:opacity-50"
+          title="Refresh live quote"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-accent' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors"
+          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+        >
+          {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleDrawer}
+          className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium border transition-colors ${
+            drawerOpen
+              ? 'bg-accent-soft border-accent/30 text-accent'
+              : 'bg-transparent border-border hover:bg-surface-hover text-fg-muted hover:text-fg'
+          }`}
+          title="Toggle Technical Analysis Panel"
+        >
+          <PanelRight className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Analysis</span>
+        </button>
+      </div>
+    </header>
+  );
+}
