@@ -3,32 +3,21 @@
 // Secondary fallback: Stooq daily CSV (if available).
 // Zero API keys required. Includes lightweight in-memory TTL caching.
 
+import {
+  DEFAULT_INTERVAL_FOR_RANGE,
+  INTRADAY_INTERVALS,
+  MAX_LOOKBACK_SEC_BY_INTERVAL,
+  VALID_INTERVALS,
+  VALID_RANGES,
+  computeHasMoreLeft,
+  normalizeYahooChart,
+  normalizeYahooMiniQuote,
+  normalizeYahooSearch,
+  sanitizeSymbol,
+} from '../src/services/yahooCore.mjs';
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-const VALID_RANGES = new Set([
-  '1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max',
-]);
-
-const VALID_INTERVALS = new Set([
-  '1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h', '1d', '5d', '1wk', '1mo', '3mo',
-]);
-
-const INTRADAY_INTERVALS = new Set(['1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h']);
-
-const DEFAULT_INTERVAL_FOR_RANGE = {
-  '1d': '5m',
-  '5d': '15m',
-  '1mo': '1d',
-  '3mo': '1d',
-  '6mo': '1d',
-  'ytd': '1d',
-  '1y': '1d',
-  '2y': '1d',
-  '5y': '1wk',
-  '10y': '1wk',
-  'max': '1mo',
-};
 
 const cache = new Map();
 
@@ -60,24 +49,6 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-function sanitizeSymbol(raw) {
-  return String(raw || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9.\-^=]/g, '')
-    .slice(0, 20);
-}
-
-function isWithinRegularOrExtended(meta) {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const tp = meta?.currentTradingPeriod;
-  if (!tp) return 'UNKNOWN';
-  if (tp.regular && nowSec >= tp.regular.start && nowSec <= tp.regular.end) return 'OPEN';
-  if (tp.pre && nowSec >= tp.pre.start && nowSec <= tp.pre.end) return 'PRE';
-  if (tp.post && nowSec >= tp.post.start && nowSec <= tp.post.end) return 'POST';
-  return 'CLOSED';
-}
-
 async function fetchJsonWithFailover(urls) {
   let lastErr = null;
   for (const url of urls) {
@@ -104,149 +75,6 @@ async function fetchJsonWithFailover(urls) {
     }
   }
   throw lastErr || new Error('All upstream sources failed');
-}
-
-function normalizeYahooChart(json, symbol, range, interval) {
-  const result = json?.chart?.result?.[0];
-  if (!result) {
-    const apiErr = json?.chart?.error?.description || `No data found for ${symbol}`;
-    throw new Error(apiErr);
-  }
-  const meta = result.meta || {};
-  const timestamps = result.timestamp || [];
-  const quote = result.indicators?.quote?.[0] || {};
-  const adjclose = result.indicators?.adjclose?.[0]?.adjclose || [];
-
-  const opens = quote.open || [];
-  const highs = quote.high || [];
-  const lows = quote.low || [];
-  const closes = quote.close || [];
-  const volumes = quote.volume || [];
-
-  const seen = new Set();
-  const bars = [];
-  for (let i = 0; i < timestamps.length; i++) {
-    const t = timestamps[i];
-    const o = opens[i];
-    const h = highs[i];
-    const l = lows[i];
-    const c = closes[i];
-    if (
-      t == null ||
-      o == null || !Number.isFinite(o) ||
-      h == null || !Number.isFinite(h) ||
-      l == null || !Number.isFinite(l) ||
-      c == null || !Number.isFinite(c)
-    ) {
-      continue;
-    }
-    if (seen.has(t)) continue;
-    seen.add(t);
-    bars.push({
-      time: t,
-      open: Number(o.toFixed(6)),
-      high: Number(Math.max(h, o, c).toFixed(6)),
-      low: Number(Math.min(l, o, c).toFixed(6)),
-      close: Number(c.toFixed(6)),
-      adjClose: adjclose[i] != null && Number.isFinite(adjclose[i]) ? Number(adjclose[i].toFixed(6)) : Number(c.toFixed(6)),
-      volume: volumes[i] != null && Number.isFinite(volumes[i]) ? Math.max(0, Math.round(volumes[i])) : 0,
-    });
-  }
-
-  bars.sort((a, b) => a.time - b.time);
-
-  // Extract dividends & splits events if present
-  const events = [];
-  const divMap = result.events?.dividends;
-  if (divMap) {
-    for (const d of Object.values(divMap)) {
-      if (d?.date && d?.amount != null) {
-        events.push({ time: d.date, type: 'dividend', value: Number(d.amount) });
-      }
-    }
-  }
-  const splitMap = result.events?.splits;
-  if (splitMap) {
-    for (const s of Object.values(splitMap)) {
-      if (s?.date && s?.splitRatio) {
-        events.push({ time: s.date, type: 'split', value: String(s.splitRatio) });
-      }
-    }
-  }
-  events.sort((a, b) => a.time - b.time);
-
-  const lastBar = bars[bars.length - 1];
-  const prevBar = bars.length > 1 ? bars[bars.length - 2] : null;
-  const price =
-    meta.regularMarketPrice != null && Number.isFinite(meta.regularMarketPrice)
-      ? meta.regularMarketPrice
-      : lastBar?.close ?? 0;
-
-  // Determine previous close carefully
-  const previousClose =
-    range === '1d' && meta.chartPreviousClose != null
-      ? meta.chartPreviousClose
-      : meta.previousClose != null
-        ? meta.previousClose
-        : prevBar?.close ?? meta.chartPreviousClose ?? price;
-
-  // Always compute day change & % consistently from the same baseline
-  let dayChange = 0;
-  let dayChangePct = 0;
-  let effectivePrevClose = previousClose;
-  if (
-    meta.regularMarketChangePercent != null &&
-    Number.isFinite(meta.regularMarketChangePercent) &&
-    price > 0 &&
-    1 + meta.regularMarketChangePercent / 100 > 0
-  ) {
-    dayChangePct = meta.regularMarketChangePercent;
-    effectivePrevClose = price / (1 + dayChangePct / 100);
-    dayChange = price - effectivePrevClose;
-  } else if (prevBar && prevBar.close > 0 && !INTRADAY_INTERVALS.has(interval)) {
-    effectivePrevClose = prevBar.close;
-    dayChange = price - effectivePrevClose;
-    dayChangePct = (dayChange / effectivePrevClose) * 100;
-  } else if (previousClose > 0) {
-    effectivePrevClose = previousClose;
-    dayChange = price - previousClose;
-    dayChangePct = (dayChange / previousClose) * 100;
-  }
-
-  return {
-    source: 'Yahoo Finance',
-    fetchedAt: Date.now(),
-    cached: false,
-    range,
-    interval,
-    isIntraday: INTRADAY_INTERVALS.has(interval),
-    quote: {
-      symbol: meta.symbol || symbol,
-      name: meta.longName || meta.shortName || meta.symbol || symbol,
-      shortName: meta.shortName || meta.longName || meta.symbol || symbol,
-      currency: meta.currency || 'USD',
-      exchange: meta.fullExchangeName || meta.exchangeName || '',
-      exchangeCode: meta.exchangeName || '',
-      instrumentType: meta.instrumentType || 'EQUITY',
-      timezone: meta.exchangeTimezoneName || 'UTC',
-      price: Number(price),
-      previousClose: Number(effectivePrevClose),
-      change: Number(dayChange),
-      changePercent: Number(dayChangePct),
-      dayHigh: meta.regularMarketDayHigh ?? lastBar?.high ?? price,
-      dayLow: meta.regularMarketDayLow ?? lastBar?.low ?? price,
-      volume: meta.regularMarketVolume ?? lastBar?.volume ?? 0,
-      fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh ?? null,
-      fiftyTwoWeekLow: meta.fiftyTwoWeekLow ?? null,
-      regularMarketTime: meta.regularMarketTime ?? lastBar?.time ?? null,
-      marketState: isWithinRegularOrExtended(meta),
-      validRanges: Array.isArray(meta.validRanges) ? meta.validRanges : [],
-      firstTradeDate: Number.isFinite(meta.firstTradeDate) ? meta.firstTradeDate : null,
-      priceHint: Number.isFinite(meta.priceHint) ? meta.priceHint : 2,
-    },
-    bars,
-    events,
-  };
 }
 
 async function fetchStooqFallback(symbol, range, interval) {
@@ -314,31 +142,6 @@ async function fetchStooqFallback(symbol, range, interval) {
   } finally {
     clearTimeout(timer);
   }
-}
-
-const MAX_LOOKBACK_SEC_BY_INTERVAL = {
-  '1m': 7 * 86400,
-  '2m': 59 * 86400,
-  '5m': 59 * 86400,
-  '15m': 59 * 86400,
-  '30m': 59 * 86400,
-  '90m': 59 * 86400,
-  '60m': 729 * 86400,
-  '1h': 729 * 86400,
-};
-
-function computeHasMoreLeft(data, interval, requestedPeriod1) {
-  const firstTrade = data?.quote?.firstTradeDate;
-  const oldestBarTime = data?.bars?.[0]?.time;
-  if (!oldestBarTime) return false;
-  if (firstTrade && oldestBarTime <= firstTrade + 86400 * 3) return false;
-  const maxLookback = MAX_LOOKBACK_SEC_BY_INTERVAL[interval];
-  if (maxLookback) {
-    const earliestAllowed = Math.floor(Date.now() / 1000) - maxLookback;
-    if (oldestBarTime <= earliestAllowed + 86400) return false;
-    if (requestedPeriod1 != null && requestedPeriod1 <= earliestAllowed) return false;
-  }
-  return true;
 }
 
 async function handleChart(url, res) {
@@ -465,16 +268,7 @@ async function handleSearch(url, res) {
       `https://query1.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=10&newsCount=0&enableFuzzyQuery=true`,
       `https://query2.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=10&newsCount=0&enableFuzzyQuery=true`,
     ]);
-    const quotes = (json?.quotes || [])
-      .filter((item) => item?.symbol && item?.quoteType !== 'OPTION')
-      .slice(0, 10)
-      .map((item) => ({
-        symbol: item.symbol,
-        name: item.longname || item.shortname || item.symbol,
-        exchange: item.exchDisp || item.exchange || '',
-        type: item.typeDisp || item.quoteType || '',
-        sector: item.sector || '',
-      }));
+    const quotes = normalizeYahooSearch(json);
     const payload = { quotes };
     setCache(cacheKey, payload, 600_000);
     return sendJson(res, 200, payload);
@@ -499,17 +293,7 @@ async function handleQuotes(url, res) {
           `https://query1.finance.yahoo.com/v8/finance/chart/${enc}?range=5d&interval=1d`,
           `https://query2.finance.yahoo.com/v8/finance/chart/${enc}?range=5d&interval=1d`,
         ]);
-        const normalized = normalizeYahooChart(json, symbol, '5d', '1d');
-        const mini = {
-          symbol: normalized.quote.symbol,
-          name: normalized.quote.shortName,
-          price: normalized.quote.price,
-          change: normalized.quote.change,
-          changePercent: normalized.quote.changePercent,
-          currency: normalized.quote.currency,
-          sparkline: normalized.bars.map((b) => b.close),
-          priceHint: normalized.quote.priceHint,
-        };
+        const mini = normalizeYahooMiniQuote(json, symbol);
         setCache(cacheKey, mini, 60_000);
         return mini;
       } catch {

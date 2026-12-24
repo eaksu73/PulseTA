@@ -1,6 +1,6 @@
 # PulseTA
 
-**PulseTA** is a web-based stock technical analysis workspace built with React 19, TypeScript, Tailwind CSS v4, and TradingView's `lightweight-charts` v5. It pairs multi-pane interactive charting with 44 built-in indicators, automated signal analysis, drawing tools, educational tooltips, and a zero-API-key Node.js market data proxy.
+**PulseTA** is a web-based stock technical analysis workspace built with React 19, TypeScript, Tailwind CSS v4, and TradingView's `lightweight-charts` v5. It pairs multi-pane interactive charting with 44 built-in indicators, automated signal analysis, drawing tools, and educational tooltips—and runs either with its built-in Node.js market data proxy or as a standalone single-file HTML bundle (`dist-single/pulseta.html`) with no backend required.
 
 ---
 
@@ -49,6 +49,7 @@ Non-invasive hover and click-to-pin tooltips explain all **44 indicators** (on-c
 
 - **Frontend:** React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4, `lightweight-charts` v5, `lucide-react`
 - **Backend / Proxy:** Node.js HTTP server (`server/index.mjs`) and market data middleware (`server/marketApi.mjs`)
+- **Single-File Packaging:** `vite.config.single.ts` inlining compiled Tailwind CSS and a classic IIFE JS bundle into one standalone HTML file (`dist-single/pulseta.html`)
 
 ---
 
@@ -80,11 +81,23 @@ npm start
 npm run preview
 ```
 
+### Standalone Single-File HTML Build
+Bundles the entire app (inline `<style>` CSS + classic IIFE `<script>` JS) into a single self-contained file at `dist-single/pulseta.html` (~669 kB raw / ~200 kB gzipped) with no server backend required:
+```bash
+npm run build:single
+```
+- **Zero backend, static & `file://` ready:** Serve `dist-single/pulseta.html` from any static HTTP server or open it directly via `file://`. Google Fonts `<link>` tags are preserved; all `localStorage` writes are guarded for restricted contexts.
+- **Public CORS proxy failover:** Live Yahoo Finance requests route through `proxy.cors.dev` → `api.allorigins.win/raw` → `api.codetabs.com` with sticky routing, `60s` cooldowns on failures (`401`/`403`/`429`/`5xx`/network/invalid JSON), and JSON shape validation.
+- **Rate-limit friendly caching:** Uses memory + `sessionStorage` TTL caching, reuses active bars for `Technical Consensus` when on `2Y`/`1D`, and lazily loads Watchlist mini-quotes (max concurrency `2`) when the **Watch** tab is opened.
+- **Optional override:** Pass `?proxy=<encodedBaseUrl>` in the URL to prepend a custom CORS proxy URL.
+
 ---
 
 ## Market Data API
 
-No API keys are required. The middleware in `server/marketApi.mjs` proxies Yahoo Finance v8 Chart & v1 Search endpoints with automatic `query1` → `query2` failover and in-memory TTL caching (with a client-side sample dataset fallback if live fetching fails).
+No API keys are required. Both **Server Mode** (`server/marketApi.mjs`, serving `/api/*`) and **Single-File Mode** (`src/services/browserMarketApi.ts`, using public CORS proxies with zero `/api/*` calls) share the same Yahoo Finance normalization, lookback clamping, and symbol sanitization helpers in `src/services/yahooCore.mjs` (with a client-side sample dataset fallback if live fetching fails).
+
+### Server Mode Endpoints (`/api/*`)
 
 | Endpoint | Purpose |
 | :--- | :--- |
@@ -98,9 +111,10 @@ No API keys are required. The middleware in `server/marketApi.mjs` proxies Yahoo
 ## Project Structure
 
 ```text
+vite.config.single.ts      # Single-file HTML build config (inlines CSS + IIFE JS, keeps Google Fonts)
 server/
   index.mjs                # Standalone Node HTTP server serving dist/ and /api/*
-  marketApi.mjs            # Yahoo Finance proxy, failover, normalization & TTL cache
+  marketApi.mjs            # Yahoo Finance /api/* proxy, failover, Stooq fallback & TTL cache
 src/
   App.tsx                  # Workspace layout, chart syncing, backfill & state
   components/
@@ -116,7 +130,10 @@ src/
     AnalysisDrawer.tsx     # Summary, Signals, Stats & Watchlist tabs
     InfoTooltip.tsx        # Portal-based hover/click-to-pin educational tooltips
   services/
-    marketApi.ts           # Client API helpers, backfill chunking & sample data fallback
+    yahooCore.mjs          # Shared pure Yahoo chart/search/quote normalization & lookback limits
+    yahooCore.d.mts        # TypeScript declarations for yahooCore.mjs
+    browserMarketApi.ts    # Browser Yahoo client with public CORS proxy failover & TTL cache
+    marketApi.ts           # Mode-switching API facade (/api/* vs browserMarketApi) & sample fallback
   ta/
     registry.ts            # Metadata & parameter definitions for all 44 indicators
     math.ts                # Core TA math primitives & Heikin Ashi conversion

@@ -1,4 +1,12 @@
 import type { Bar, ChartPayload, MiniQuote, SearchResult } from '../types/market';
+import {
+  fetchChartDataBrowser,
+  fetchChartWindowBrowser,
+  fetchMiniQuotesBrowser,
+  searchSymbolsBrowser,
+} from './browserMarketApi';
+
+export const IS_SINGLE_FILE = typeof __SINGLE_FILE__ !== 'undefined' && __SINGLE_FILE__;
 
 export async function fetchChartData(
   symbol: string,
@@ -6,6 +14,9 @@ export async function fetchChartData(
   interval: string,
   refresh = false,
 ): Promise<ChartPayload> {
+  if (IS_SINGLE_FILE) {
+    return fetchChartDataBrowser(symbol, range, interval, refresh);
+  }
   const params = new URLSearchParams({ symbol, range, interval });
   if (refresh) params.set('refresh', '1');
   const res = await fetch(`/api/chart?${params.toString()}`);
@@ -23,6 +34,9 @@ export async function fetchChartWindow(
   period2: number,
   refresh = false,
 ): Promise<ChartPayload> {
+  if (IS_SINGLE_FILE) {
+    return fetchChartWindowBrowser(symbol, interval, period1, period2, refresh);
+  }
   const params = new URLSearchParams({
     symbol,
     interval,
@@ -83,6 +97,9 @@ export function mergeBars(
 }
 
 export async function searchSymbols(query: string): Promise<SearchResult[]> {
+  if (IS_SINGLE_FILE) {
+    return searchSymbolsBrowser(query);
+  }
   if (!query.trim()) return [];
   const res = await fetch(`/api/search?q=${encodeURIComponent(query.trim())}`);
   if (!res.ok) return [];
@@ -91,6 +108,9 @@ export async function searchSymbols(query: string): Promise<SearchResult[]> {
 }
 
 export async function fetchMiniQuotes(symbols: string[]): Promise<MiniQuote[]> {
+  if (IS_SINGLE_FILE) {
+    return fetchMiniQuotesBrowser(symbols);
+  }
   if (!symbols.length) return [];
   const res = await fetch(`/api/quotes?symbols=${encodeURIComponent(symbols.join(','))}`);
   if (!res.ok) return [];

@@ -4,6 +4,9 @@ import tailwindcss from '@tailwindcss/vite';
 import { createMarketDataMiddleware } from './server/marketApi.mjs';
 
 export default defineConfig({
+  define: {
+    __SINGLE_FILE__: JSON.stringify(false),
+  },
   plugins: [
     react(),
     tailwindcss(),

@@ -13,6 +13,7 @@ import type {
   TimeRangeSelection,
 } from './types/market';
 import {
+  IS_SINGLE_FILE,
   fetchChartData,
   fetchChartWindow,
   fetchMiniQuotes,
@@ -69,6 +70,14 @@ function readStorage<T>(key: string, fallback: T): T {
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
+  }
+}
+
+function writeStorage(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage errors in restricted file:// or private browsing contexts
   }
 }
 
@@ -350,23 +359,23 @@ export function App() {
       root.classList.remove('light');
       root.classList.add('dark');
     }
-    localStorage.setItem('pulseta:theme', JSON.stringify(theme));
+    writeStorage('pulseta:theme', theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem('pulseta:indicators', JSON.stringify(indicators));
+    writeStorage('pulseta:indicators', indicators);
   }, [indicators]);
 
   useEffect(() => {
-    localStorage.setItem('pulseta:watchlist', JSON.stringify(watchlist));
+    writeStorage('pulseta:watchlist', watchlist);
   }, [watchlist]);
 
   useEffect(() => {
-    localStorage.setItem('pulseta:drawings', JSON.stringify(drawingsBySymbol));
+    writeStorage('pulseta:drawings', drawingsBySymbol);
   }, [drawingsBySymbol]);
 
   useEffect(() => {
-    localStorage.setItem('pulseta:drawerOpen', JSON.stringify(drawerOpen));
+    writeStorage('pulseta:drawerOpen', drawerOpen);
   }, [drawerOpen]);
 
   const registerChart = useCallback(
@@ -433,6 +442,14 @@ export function App() {
   // Stationary live Technical Consensus dataset: fixed 2Y daily series per symbol (~500 bars)
   // so SMA(200)/EMA(200)/oscillators are always converged and NEVER shift on timeframe switch or pan/backfill.
   useEffect(() => {
+    if (IS_SINGLE_FILE && range === '2y' && interval === '1d') {
+      if (loadedDatasetKey.startsWith(`${symbol}|2y|1d|`) && payload?.bars.length) {
+        setConsensusBars(payload.bars);
+      } else {
+        setConsensusBars([]);
+      }
+      return;
+    }
     let cancelled = false;
     setConsensusBars([]);
     fetchChartData(symbol, '2y', '1d', consensusRefreshKey > 0)
@@ -445,7 +462,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [symbol, consensusRefreshKey]);
+  }, [symbol, consensusRefreshKey, range, interval, loadedDatasetKey, payload]);
 
   // Load comparison ticker
   useEffect(() => {
@@ -466,10 +483,13 @@ export function App() {
     };
   }, [compareSymbol, range, interval]);
 
-  // Refresh watchlist quotes periodically
+  // Refresh watchlist quotes periodically (deferred in single-file mode to avoid proxy bursts on load)
   useEffect(() => {
     if (!watchlist.length) {
       setWatchlistQuotes([]);
+      return;
+    }
+    if (IS_SINGLE_FILE && drawerTab !== 'watchlist') {
       return;
     }
     let cancelled = false;
@@ -483,7 +503,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(t);
     };
-  }, [watchlist]);
+  }, [watchlist, drawerTab]);
 
   const bars = payload?.bars || [];
   const quote = payload?.quote || null;

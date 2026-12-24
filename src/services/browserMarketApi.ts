@@ -1,0 +1,366 @@
+// Browser-side Yahoo Finance client for the single-file standalone build.
+// Uses an ordered public CORS proxy failover chain with sticky routing,
+// cooldowns, JSON shape validation, and memory + sessionStorage TTL caching.
+
+import type { ChartPayload, MiniQuote, SearchResult } from '../types/market';
+import {
+  DEFAULT_INTERVAL_FOR_RANGE,
+  INTRADAY_INTERVALS,
+  MAX_LOOKBACK_SEC_BY_INTERVAL,
+  VALID_INTERVALS,
+  VALID_RANGES,
+  computeHasMoreLeft,
+  normalizeYahooChart,
+  normalizeYahooMiniQuote,
+  normalizeYahooSearch,
+  sanitizeSymbol,
+} from './yahooCore.mjs';
+
+interface ProxyEntry {
+  name: string;
+  wrap: (targetUrl: string) => string;
+  timeoutMs?: number;
+}
+
+interface CacheEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+const SESSION_PREFIX = 'pulseta:cache:';
+const MAX_MEM_ENTRIES = 400;
+const MAX_SESSION_ENTRIES = 60;
+const FETCH_TIMEOUT_MS = 9000;
+const PROXY_COOLDOWN_MS = 60_000;
+
+const DEFAULT_PROXIES: ProxyEntry[] = [
+  { name: 'proxy.cors.dev', wrap: (u) => `https://proxy.cors.dev/${u}`, timeoutMs: 9000 },
+  { name: 'allorigins', wrap: (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`, timeoutMs: 15000 },
+  { name: 'codetabs', wrap: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`, timeoutMs: 9000 },
+];
+
+function buildProxyList(): ProxyEntry[] {
+  const list = [...DEFAULT_PROXIES];
+  try {
+    const param = new URLSearchParams(window.location.search).get('proxy')?.trim();
+    if (param) {
+      list.unshift({
+        name: 'custom',
+        wrap: (u) => `${param}${encodeURIComponent(u)}`,
+      });
+    }
+  } catch {
+    // ignore in non-browser or restricted URL contexts
+  }
+  return list;
+}
+
+const proxies: ProxyEntry[] = buildProxyList();
+const proxyCooldownUntil: number[] = proxies.map(() => 0);
+let preferredProxyIdx = 0;
+
+const memCache = new Map<string, CacheEntry<unknown>>();
+
+function getSessionCache<T>(key: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_PREFIX + key);
+    if (!raw) return null;
+    const entry = JSON.parse(raw) as CacheEntry<T>;
+    if (!entry || Date.now() > entry.expiresAt) {
+      sessionStorage.removeItem(SESSION_PREFIX + key);
+      return null;
+    }
+    return entry.data;
+  } catch {
+    return null;
+  }
+}
+
+function setSessionCache<T>(key: string, entry: CacheEntry<T>): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(SESSION_PREFIX)) keys.push(k);
+    }
+    if (keys.length >= MAX_SESSION_ENTRIES) {
+      const toRemove = Math.max(1, keys.length - MAX_SESSION_ENTRIES + 1);
+      for (let i = 0; i < toRemove; i++) {
+        sessionStorage.removeItem(keys[i]);
+      }
+    }
+    sessionStorage.setItem(SESSION_PREFIX + key, JSON.stringify(entry));
+  } catch {
+    // ignore quota / file:// restriction errors
+  }
+}
+
+function getCache<T>(key: string): T | null {
+  const entry = memCache.get(key) as CacheEntry<T> | undefined;
+  if (entry) {
+    if (Date.now() <= entry.expiresAt) return entry.data;
+    memCache.delete(key);
+  }
+  const fromSession = getSessionCache<T>(key);
+  if (fromSession != null) {
+    memCache.set(key, { data: fromSession, expiresAt: Date.now() + 30_000 });
+    return fromSession;
+  }
+  return null;
+}
+
+function setCache<T>(key: string, data: T, ttlMs: number): void {
+  if (memCache.size >= MAX_MEM_ENTRIES) {
+    const oldestKey = memCache.keys().next().value;
+    if (oldestKey) memCache.delete(oldestKey);
+  }
+  const entry: CacheEntry<T> = { data, expiresAt: Date.now() + ttlMs };
+  memCache.set(key, entry);
+  setSessionCache(key, entry);
+}
+
+async function fetchJsonViaProxies(
+  targetUrls: string[],
+  validator: (json: unknown) => boolean,
+): Promise<unknown> {
+  const now = Date.now();
+  const orderedIndices: number[] = [];
+  for (let offset = 0; offset < proxies.length; offset++) {
+    orderedIndices.push((preferredProxyIdx + offset) % proxies.length);
+  }
+
+  const readyIndices = orderedIndices.filter((i) => proxyCooldownUntil[i] <= now);
+  const candidateIndices = readyIndices.length > 0 ? readyIndices : orderedIndices;
+
+  let lastErr: unknown = null;
+
+  for (const proxyIdx of candidateIndices) {
+    const proxy = proxies[proxyIdx];
+    let proxyFailedHard = false;
+
+    for (const targetUrl of targetUrls) {
+      const proxiedUrl = proxy.wrap(targetUrl);
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), proxy.timeoutMs ?? FETCH_TIMEOUT_MS);
+      try {
+        const resp = await fetch(proxiedUrl, {
+          headers: { Accept: 'application/json' },
+          signal: ctrl.signal,
+        });
+        if (!resp.ok) {
+          lastErr = new Error(`Proxy ${proxy.name} returned HTTP ${resp.status}`);
+          if (resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status >= 500) {
+            proxyFailedHard = true;
+          }
+          continue;
+        }
+        const json: unknown = await resp.json();
+        if (!validator(json)) {
+          lastErr = new Error(`Proxy ${proxy.name} returned unexpected payload`);
+          proxyFailedHard = true;
+          continue;
+        }
+        preferredProxyIdx = proxyIdx;
+        proxyCooldownUntil[proxyIdx] = 0;
+        return json;
+      } catch (err) {
+        lastErr = err;
+        proxyFailedHard = true;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    if (proxyFailedHard) {
+      proxyCooldownUntil[proxyIdx] = Date.now() + PROXY_COOLDOWN_MS;
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('All public CORS proxies failed');
+}
+
+const isChartPayload = (json: unknown): boolean =>
+  typeof json === 'object' && json !== null && 'chart' in json;
+
+const isSearchPayload = (json: unknown): boolean =>
+  typeof json === 'object' &&
+  json !== null &&
+  Array.isArray((json as { quotes?: unknown }).quotes);
+
+export async function fetchChartDataBrowser(
+  rawSymbol: string,
+  rawRange: string,
+  rawInterval: string,
+  refresh = false,
+): Promise<ChartPayload> {
+  const symbol = sanitizeSymbol(rawSymbol);
+  if (!symbol) throw new Error('Missing or invalid symbol parameter.');
+
+  const r = (rawRange || '1y').toLowerCase();
+  const range = VALID_RANGES.has(r) ? r : '1y';
+
+  const iv = (rawInterval || DEFAULT_INTERVAL_FOR_RANGE[range] || '1d').toLowerCase();
+  const interval = VALID_INTERVALS.has(iv) ? iv : DEFAULT_INTERVAL_FOR_RANGE[range] || '1d';
+
+  const cacheKey = `chart:${symbol}:${range}:${interval}`;
+  if (!refresh) {
+    const cached = getCache<ChartPayload>(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const encoded = encodeURIComponent(symbol);
+  const qs = `range=${range}&interval=${interval}&events=div%2Csplit&includePrePost=false`;
+  const json = await fetchJsonViaProxies(
+    [
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+      `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+    ],
+    isChartPayload,
+  );
+  const data = normalizeYahooChart(json, symbol, range, interval);
+  const payload: ChartPayload = {
+    ...data,
+    hasMoreLeft: computeHasMoreLeft(data, interval, null),
+  };
+  const ttl = INTRADAY_INTERVALS.has(interval) ? 30_000 : 300_000;
+  setCache(cacheKey, payload, ttl);
+  return payload;
+}
+
+export async function fetchChartWindowBrowser(
+  rawSymbol: string,
+  rawInterval: string,
+  period1: number,
+  period2: number,
+  refresh = false,
+): Promise<ChartPayload> {
+  const symbol = sanitizeSymbol(rawSymbol);
+  if (!symbol) throw new Error('Missing or invalid symbol parameter.');
+
+  const iv = (rawInterval || '1d').toLowerCase();
+  const interval = VALID_INTERVALS.has(iv) ? iv : '1d';
+
+  const p1 = Math.floor(Number(period1));
+  const p2 = Math.floor(Number(period2));
+  if (!Number.isFinite(p1) || !Number.isFinite(p2) || p1 <= 0 || p2 <= p1) {
+    throw new Error('Invalid period1/period2 parameters.');
+  }
+
+  const maxLookback = MAX_LOOKBACK_SEC_BY_INTERVAL[interval];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const clampedP1 = maxLookback ? Math.max(p1, nowSec - maxLookback) : p1;
+  if (clampedP1 >= p2) {
+    return {
+      source: 'Yahoo Finance',
+      fetchedAt: Date.now(),
+      cached: false,
+      range: 'custom',
+      interval,
+      isIntraday: INTRADAY_INTERVALS.has(interval),
+      hasMoreLeft: false,
+      quote: null as unknown as ChartPayload['quote'],
+      bars: [],
+      events: [],
+    };
+  }
+
+  const cacheKey = `window:${symbol}:${interval}:${clampedP1}:${p2}`;
+  if (!refresh) {
+    const cached = getCache<ChartPayload>(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const encoded = encodeURIComponent(symbol);
+  const qs = `period1=${clampedP1}&period2=${p2}&interval=${interval}&events=div%2Csplit&includePrePost=false`;
+  const json = await fetchJsonViaProxies(
+    [
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+      `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?${qs}`,
+    ],
+    isChartPayload,
+  );
+  const data = normalizeYahooChart(json, symbol, 'custom', interval);
+  const payload: ChartPayload = {
+    ...data,
+    hasMoreLeft: data.bars.length > 0 && computeHasMoreLeft(data, interval, clampedP1),
+  };
+  const isHistorical = p2 < nowSec - 86400;
+  setCache(cacheKey, payload, isHistorical ? 3_600_000 : 30_000);
+  return payload;
+}
+
+export async function searchSymbolsBrowser(query: string): Promise<SearchResult[]> {
+  const q = query.trim().slice(0, 60);
+  if (!q) return [];
+
+  const cacheKey = `search:${q.toLowerCase()}`;
+  const cached = getCache<SearchResult[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const enc = encodeURIComponent(q);
+    const json = await fetchJsonViaProxies(
+      [
+        `https://query1.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=10&newsCount=0&enableFuzzyQuery=true`,
+        `https://query2.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=10&newsCount=0&enableFuzzyQuery=true`,
+      ],
+      isSearchPayload,
+    );
+    const quotes = normalizeYahooSearch(json);
+    setCache(cacheKey, quotes, 600_000);
+    return quotes;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMiniQuotesBrowser(rawSymbols: string[]): Promise<MiniQuote[]> {
+  const symbols = [...new Set(rawSymbols.map(sanitizeSymbol).filter(Boolean))].slice(0, 20);
+  if (!symbols.length) return [];
+
+  const results: MiniQuote[] = new Array(symbols.length);
+  const concurrency = 2;
+  let nextIdx = 0;
+
+  const worker = async () => {
+    while (nextIdx < symbols.length) {
+      const idx = nextIdx++;
+      const symbol = symbols[idx];
+      const cacheKey = `mini:${symbol}`;
+      const cached = getCache<MiniQuote>(cacheKey);
+      if (cached) {
+        results[idx] = cached;
+        continue;
+      }
+      try {
+        const enc = encodeURIComponent(symbol);
+        const json = await fetchJsonViaProxies(
+          [
+            `https://query1.finance.yahoo.com/v8/finance/chart/${enc}?range=5d&interval=1d`,
+            `https://query2.finance.yahoo.com/v8/finance/chart/${enc}?range=5d&interval=1d`,
+          ],
+          isChartPayload,
+        );
+        const mini = normalizeYahooMiniQuote(json, symbol);
+        setCache(cacheKey, mini, 60_000);
+        results[idx] = mini;
+      } catch {
+        results[idx] = {
+          symbol,
+          name: symbol,
+          price: null,
+          change: 0,
+          changePercent: 0,
+          currency: 'USD',
+          sparkline: [],
+          priceHint: 2,
+        };
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, symbols.length) }, () => worker()),
+  );
+  return results;
+}
