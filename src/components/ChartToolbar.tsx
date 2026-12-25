@@ -6,6 +6,8 @@ import {
   Check,
   ChevronDown,
   Download,
+  Eye,
+  EyeOff,
   FunctionSquare,
   GitCompare,
   MoreHorizontal,
@@ -22,6 +24,7 @@ interface ChartToolbarProps {
   interval: string;
   chartType: ChartType;
   activeIndicatorCount: number;
+  indicatorsHidden?: boolean;
   showPatterns: boolean;
   rangeSelectMode: boolean;
   compareSymbol: string | null;
@@ -34,6 +37,7 @@ interface ChartToolbarProps {
   onChangeInterval: (interval: string) => void;
   onChangeChartType: (type: ChartType) => void;
   onOpenIndicators: () => void;
+  onToggleIndicatorsHidden?: () => void;
   onTogglePatterns: () => void;
   onToggleRangeSelect: () => void;
   onToggleDrawTools?: () => void;
@@ -86,6 +90,7 @@ export function ChartToolbar({
   interval,
   chartType,
   activeIndicatorCount,
+  indicatorsHidden = false,
   showPatterns,
   rangeSelectMode,
   compareSymbol,
@@ -98,6 +103,7 @@ export function ChartToolbar({
   onChangeInterval,
   onChangeChartType,
   onOpenIndicators,
+  onToggleIndicatorsHidden,
   onTogglePatterns,
   onToggleRangeSelect,
   onToggleDrawTools,
@@ -204,7 +210,7 @@ export function ChartToolbar({
   const currentRangeLabel = RANGES.find((r) => r.value === range)?.label || range.toUpperCase();
   const currentIntervalLabel = INTERVALS.find((iv) => iv.value === interval)?.label || interval;
   const drawActive = drawToolsOpen || activeTool !== 'cursor';
-  const hasActiveMoreTools = showPatterns || rangeSelectMode || Boolean(compareSymbol);
+  const hasActiveMoreTools = showPatterns || rangeSelectMode || Boolean(compareSymbol) || (indicatorsHidden && activeIndicatorCount > 0);
 
   const rangePills = (compact = false) => (
     <div className="flex items-center gap-0.5 bg-surface-2/70 rounded-lg p-0.5 shrink-0">
@@ -232,7 +238,7 @@ export function ChartToolbar({
         closeAll();
         setIntervalMenuOpen(true);
       }}
-      className={`${isPhone ? 'h-9 px-2' : 'h-7 px-2'} rounded-lg bg-surface-2 border border-border text-[11px] font-mono text-fg-muted hover:text-fg flex items-center gap-1 shrink-0`}
+      className={`${isPhone ? 'h-9 px-1.5' : 'h-7 px-2'} rounded-lg bg-surface-2 border border-border text-[11px] font-mono text-fg-muted hover:text-fg flex items-center gap-0.5 shrink-0`}
       title="Bar interval"
     >
       <span>{currentIntervalLabel}</span>
@@ -295,20 +301,66 @@ export function ChartToolbar({
         <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${typeMenuOpen ? 'rotate-180' : ''}`} />
       </button>
 
-      {/* Indicators Button */}
-      <button
-        type="button"
-        onClick={onOpenIndicators}
-        className="h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-medium bg-accent-soft hover:bg-accent/20 border border-accent/30 text-accent transition-colors shrink-0"
-      >
-        <FunctionSquare className="w-3.5 h-3.5" />
-        <span>Indicators</span>
-        {activeIndicatorCount > 0 && (
-          <span className="ml-0.5 px-1.5 py-0 rounded-full bg-accent text-white text-[10px] font-mono tabular-nums">
-            {activeIndicatorCount}
-          </span>
-        )}
-      </button>
+      {/* Indicators Button / Split Visibility Control */}
+      {activeIndicatorCount > 0 && onToggleIndicatorsHidden ? (
+        <div
+          className={`inline-flex items-center h-7 rounded-lg border overflow-hidden shrink-0 ${
+            indicatorsHidden
+              ? 'bg-surface-2 border-border-strong'
+              : 'bg-accent-soft border-accent/30'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onOpenIndicators}
+            className={`h-full px-2.5 flex items-center gap-1.5 text-[11px] font-medium transition-colors ${
+              indicatorsHidden
+                ? 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+                : 'text-accent hover:bg-accent/20'
+            }`}
+          >
+            <FunctionSquare className="w-3.5 h-3.5" />
+            <span>Indicators</span>
+            <span
+              className={`ml-0.5 px-1.5 py-0 rounded-full text-[10px] font-mono tabular-nums ${
+                indicatorsHidden
+                  ? 'bg-surface-hover text-fg-subtle'
+                  : 'bg-accent text-white'
+              }`}
+            >
+              {activeIndicatorCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleIndicatorsHidden}
+            aria-pressed={indicatorsHidden}
+            aria-label={indicatorsHidden ? 'Show all indicators' : 'Hide all indicators'}
+            title={indicatorsHidden ? 'Show all indicators' : 'Hide all indicators'}
+            className={`h-full w-7 flex items-center justify-center border-l transition-colors ${
+              indicatorsHidden
+                ? 'border-border bg-warn/15 text-warn hover:bg-warn/25'
+                : 'border-accent/25 text-accent hover:bg-accent/20'
+            }`}
+          >
+            {indicatorsHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onOpenIndicators}
+          className="h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-medium bg-accent-soft hover:bg-accent/20 border border-accent/30 text-accent transition-colors shrink-0"
+        >
+          <FunctionSquare className="w-3.5 h-3.5" />
+          <span>Indicators</span>
+          {activeIndicatorCount > 0 && (
+            <span className="ml-0.5 px-1.5 py-0 rounded-full bg-accent text-white text-[10px] font-mono tabular-nums">
+              {activeIndicatorCount}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Draw Tools Toggle (phones & tablets only) */}
       {!isDesktop && onToggleDrawTools && (
@@ -464,6 +516,33 @@ export function ChartToolbar({
                 </button>
               </div>
               <div className="space-y-1">
+                {activeIndicatorCount > 0 && onToggleIndicatorsHidden && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleIndicatorsHidden();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full min-h-[46px] px-3 rounded-xl flex items-center justify-between gap-3 hover:bg-surface-hover text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 text-sm font-medium text-fg">
+                      {indicatorsHidden ? (
+                        <EyeOff className="w-4 h-4 text-warn" />
+                      ) : (
+                        <Eye className="w-4 h-4 text-accent" />
+                      )}
+                      <span>{indicatorsHidden ? 'Show Indicators' : 'Hide Indicators'}</span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                        indicatorsHidden ? 'bg-warn/15 text-warn' : 'bg-accent-soft text-accent'
+                      }`}
+                    >
+                      {indicatorsHidden ? `Hidden (${activeIndicatorCount})` : `Visible (${activeIndicatorCount})`}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -857,10 +936,10 @@ export function ChartToolbar({
   // Mode 1: Phone / Very Narrow PC (< 640px) — single compact 46px row with dropdown sheets + More
   if (isPhone) {
     return (
-      <div className="h-[46px] shrink-0 bg-surface border-b border-border z-20 flex items-center">
+      <div className="h-[46px] shrink-0 bg-surface border-b border-border z-20 flex items-center gap-1 pr-2">
         <HorizontalScrollStrip
-          className="w-full"
-          contentClassName="flex items-center gap-1.5 px-2 min-w-full"
+          className="flex-1 min-w-0"
+          contentClassName="flex items-center gap-1 pl-2 pr-1"
           ariaLabel="Chart toolbar"
         >
           <button
@@ -869,7 +948,7 @@ export function ChartToolbar({
               closeAll();
               setRangeMenuOpen(true);
             }}
-            className="h-9 px-2 rounded-lg bg-accent-soft border border-accent/30 text-accent text-[11px] font-semibold flex items-center gap-0.5 shrink-0"
+            className="h-9 px-1.5 rounded-lg bg-accent-soft border border-accent/30 text-accent text-[11px] font-semibold flex items-center gap-0.5 shrink-0"
             title="Timeframe range"
           >
             <span>{currentRangeLabel}</span>
@@ -885,7 +964,7 @@ export function ChartToolbar({
             aria-haspopup="listbox"
             aria-expanded={typeMenuOpen}
             title="Switch chart type"
-            className={`h-9 px-2 rounded-lg flex items-center gap-1 text-[11px] font-medium border transition-colors shrink-0 max-w-[104px] ${
+            className={`h-9 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium border transition-colors shrink-0 max-w-[104px] ${
               typeMenuOpen
                 ? 'bg-surface-hover border-border-strong text-fg'
                 : 'bg-surface-2 hover:bg-surface-hover border-border text-fg-muted hover:text-fg'
@@ -899,13 +978,23 @@ export function ChartToolbar({
           <button
             type="button"
             onClick={onOpenIndicators}
-            className="h-9 px-2 rounded-lg flex items-center gap-1 text-[11px] font-medium bg-accent-soft hover:bg-accent/20 border border-accent/30 text-accent transition-colors shrink-0"
+            className={`h-9 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium border transition-colors shrink-0 ${
+              indicatorsHidden && activeIndicatorCount > 0
+                ? 'bg-surface-2 border-border-strong text-fg-muted hover:text-fg hover:bg-surface-hover'
+                : 'bg-accent-soft hover:bg-accent/20 border-accent/30 text-accent'
+            }`}
           >
             <FunctionSquare className="w-3.5 h-3.5 shrink-0" />
             <span className="min-[420px]:hidden">Ind</span>
             <span className="hidden min-[420px]:inline">Indicators</span>
             {activeIndicatorCount > 0 && (
-              <span className="px-1.5 py-0 rounded-full bg-accent text-white text-[10px] font-mono tabular-nums">
+              <span
+                className={`px-1.5 py-0 rounded-full text-[10px] font-mono tabular-nums ${
+                  indicatorsHidden
+                    ? 'bg-surface-hover text-fg-subtle'
+                    : 'bg-accent text-white'
+                }`}
+              >
                 {activeIndicatorCount}
               </span>
             )}
@@ -927,28 +1016,28 @@ export function ChartToolbar({
               <PenTool className="w-3.5 h-3.5" />
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => {
-              closeAll();
-              setMoreMenuOpen(true);
-            }}
-            aria-expanded={moreMenuOpen}
-            aria-label="More chart tools"
-            title="More chart tools"
-            className={`relative ml-auto h-9 w-9 rounded-lg flex items-center justify-center border transition-colors shrink-0 ${
-              moreMenuOpen || hasActiveMoreTools
-                ? 'bg-surface-hover border-border-strong text-fg'
-                : 'bg-surface-2 border-border text-fg-muted hover:text-fg hover:bg-surface-hover'
-            }`}
-          >
-            <MoreHorizontal className="w-4 h-4" />
-            {hasActiveMoreTools && (
-              <span className="w-2 h-2 rounded-full bg-accent absolute top-1.5 right-1.5" />
-            )}
-          </button>
         </HorizontalScrollStrip>
+
+        <button
+          type="button"
+          onClick={() => {
+            closeAll();
+            setMoreMenuOpen(true);
+          }}
+          aria-expanded={moreMenuOpen}
+          aria-label="More chart tools"
+          title="More chart tools"
+          className={`relative h-9 w-9 rounded-lg flex items-center justify-center border transition-colors shrink-0 ${
+            moreMenuOpen || hasActiveMoreTools
+              ? 'bg-surface-hover border-border-strong text-fg'
+              : 'bg-surface-2 border-border text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+        >
+          <MoreHorizontal className="w-4 h-4" />
+          {hasActiveMoreTools && (
+            <span className="w-2 h-2 rounded-full bg-accent absolute top-1.5 right-1.5" />
+          )}
+        </button>
         {portals}
       </div>
     );

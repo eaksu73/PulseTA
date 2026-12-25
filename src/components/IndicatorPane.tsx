@@ -29,6 +29,7 @@ interface IndicatorPaneProps {
   intraday: boolean;
   isCompact?: boolean;
   isMobile?: boolean;
+  getMainLogicalRange?: () => LogicalRange | null;
   registerChart: (
     id: string,
     chart: IChartApi | null,
@@ -144,6 +145,7 @@ export function IndicatorPane({
   intraday,
   isCompact = false,
   isMobile = false,
+  getMainLogicalRange,
   registerChart,
   onLogicalRangeChange,
   onHoverTime,
@@ -168,6 +170,8 @@ export function IndicatorPane({
 
   const onLogicalRangeChangeRef = useRef(onLogicalRangeChange);
   const onHoverTimeRef = useRef(onHoverTime);
+  const getMainLogicalRangeRef = useRef(getMainLogicalRange);
+  getMainLogicalRangeRef.current = getMainLogicalRange;
   useEffect(() => {
     onLogicalRangeChangeRef.current = onLogicalRangeChange;
     onHoverTimeRef.current = onHoverTime;
@@ -462,10 +466,15 @@ export function IndicatorPane({
       registerChart(indicator.uid, chart, primarySeries, primaryValueMapRef.current, datasetKey);
 
       if (!isSameDataset || !hasFittedRef.current) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: -0.5,
-          to: bars.length - 0.5 + 5,
-        });
+        const mainRange = getMainLogicalRangeRef.current?.();
+        if (mainRange && Number.isFinite(mainRange.from) && Number.isFinite(mainRange.to) && mainRange.to > mainRange.from) {
+          chart.timeScale().setVisibleLogicalRange(mainRange);
+        } else {
+          chart.timeScale().setVisibleLogicalRange({
+            from: -0.5,
+            to: bars.length - 0.5 + 5,
+          });
+        }
         hasFittedRef.current = true;
       } else if (prependedCount > 0 && prevRange) {
         chart.timeScale().setVisibleLogicalRange({

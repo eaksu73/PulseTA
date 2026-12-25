@@ -105,6 +105,9 @@ export function App() {
   const [indicators, setIndicators] = useState<ActiveIndicator[]>(() =>
     readStorage('pulseta:indicators', DEFAULT_INDICATORS),
   );
+  const [indicatorsHidden, setIndicatorsHidden] = useState<boolean>(() =>
+    readStorage('pulseta:indicatorsHidden', false),
+  );
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [editingUid, setEditingUid] = useState<string | null>(null);
 
@@ -375,6 +378,10 @@ export function App() {
   }, [indicators]);
 
   useEffect(() => {
+    writeStorage('pulseta:indicatorsHidden', indicatorsHidden);
+  }, [indicatorsHidden]);
+
+  useEffect(() => {
     writeStorage('pulseta:watchlist', watchlist);
   }, [watchlist]);
 
@@ -573,6 +580,19 @@ export function App() {
   }, [vpIndicator, bars]);
 
   const hasVolumePane = panes.some((p) => p.def.id === 'volume');
+  const visibleIndicatorCount = useMemo(() => indicators.filter((a) => a.visible).length, [indicators]);
+  const effectiveHidden = indicatorsHidden && visibleIndicatorCount > 0;
+  const displayedOverlays = useMemo(() => (effectiveHidden ? [] : overlays), [effectiveHidden, overlays]);
+  const displayedPanes = useMemo(() => (effectiveHidden ? [] : panes), [effectiveHidden, panes]);
+  const displayedVolumeProfile = effectiveHidden ? null : volumeProfile;
+
+  const getMainLogicalRange = useCallback(() => {
+    try {
+      return chartsRef.current.get('main')?.chart.timeScale().getVisibleLogicalRange() ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   // Automated TA Analytics (Technical Consensus uses stationary 2Y daily history)
   const patterns = useMemo(() => detectCandlestickPatterns(bars), [bars]);
@@ -635,10 +655,13 @@ export function App() {
         paneHeight: def.placement === 'pane' ? 128 : undefined,
       },
     ]);
+    setIndicatorsHidden(false);
   };
 
   const handleRemoveIndicator = (uid: string) => {
+    const remainingVisible = indicators.filter((a) => a.uid !== uid && a.visible).length;
     setIndicators((prev) => prev.filter((a) => a.uid !== uid));
+    if (remainingVisible === 0) setIndicatorsHidden(false);
   };
 
   const handleSaveIndicator = (uid: string, params: Record<string, number | string>, color: string) => {
@@ -646,6 +669,7 @@ export function App() {
   };
 
   const handleApplyPreset = (preset: 'trend' | 'momentum' | 'volatility' | 'clear') => {
+    setIndicatorsHidden(false);
     if (preset === 'clear') {
       setIndicators([]);
       return;
@@ -774,7 +798,9 @@ export function App() {
         range={range}
         interval={interval}
         chartType={chartType}
-        activeIndicatorCount={indicators.filter((a) => a.visible).length}
+        activeIndicatorCount={visibleIndicatorCount}
+        indicatorsHidden={effectiveHidden}
+        onToggleIndicatorsHidden={() => setIndicatorsHidden((v) => !v)}
         showPatterns={showPatterns}
         rangeSelectMode={rangeSelectMode}
         compareSymbol={compareSymbol}
@@ -891,14 +917,14 @@ export function App() {
                 theme={theme}
                 intraday={payload?.isIntraday ?? false}
                 priceHint={quote?.priceHint ?? 2}
-                showTimeAxis={panes.length === 0}
+                showTimeAxis={displayedPanes.length === 0}
                 showVolumeOverlay={!hasVolumePane}
-                overlays={overlays}
+                overlays={displayedOverlays}
                 patterns={patterns}
                 showPatterns={showPatterns}
                 focusTime={focusTime}
                 focusSeq={focusSeq}
-                volumeProfile={volumeProfile}
+                volumeProfile={displayedVolumeProfile}
                 compare={compareSeries}
                 activeTool={activeTool}
                 rangeSelectMode={rangeSelectMode}
@@ -908,7 +934,9 @@ export function App() {
                 isMobile={isMobile}
                 isCompact={isCompact}
                 isDesktop={isDesktop}
-                hasMultiplePanes={panes.length >= 2}
+                hasMultiplePanes={displayedPanes.length >= 2}
+                hiddenIndicatorCount={effectiveHidden ? visibleIndicatorCount : 0}
+                onShowIndicators={() => setIndicatorsHidden(false)}
                 drawingCount={currentDrawings.length}
                 onUndoDrawing={handleUndoDrawing}
                 onCancelMode={() => {
@@ -932,7 +960,7 @@ export function App() {
               />
 
               {/* Synchronized Sub-Panes */}
-              {panes.map((pane, idx) => (
+              {displayedPanes.map((pane, idx) => (
                 <IndicatorPane
                   key={pane.uid}
                   datasetKey={datasetKey}
@@ -945,10 +973,11 @@ export function App() {
                       Math.max(100, indicators.find((a) => a.uid === pane.uid)?.paneHeight || 124),
                     )
                   }
-                  showTimeAxis={idx === panes.length - 1}
+                  showTimeAxis={idx === displayedPanes.length - 1}
                   intraday={payload?.isIntraday ?? false}
                   isCompact={isCompact}
                   isMobile={isMobile}
+                  getMainLogicalRange={getMainLogicalRange}
                   registerChart={registerChart}
                   onLogicalRangeChange={handleLogicalRangeChange}
                   onHoverTime={handleHoverTime}

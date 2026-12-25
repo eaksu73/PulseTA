@@ -20,7 +20,7 @@ import {
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
-import { Settings2, Undo2, X } from 'lucide-react';
+import { EyeOff, Settings2, Undo2, X } from 'lucide-react';
 import type {
   Bar,
   ChartType,
@@ -69,6 +69,8 @@ interface MainChartProps {
   isCompact?: boolean;
   isDesktop?: boolean;
   hasMultiplePanes?: boolean;
+  hiddenIndicatorCount?: number;
+  onShowIndicators?: () => void;
   drawingCount?: number;
   onUndoDrawing?: () => void;
   onCancelMode?: () => void;
@@ -124,6 +126,8 @@ export function MainChart({
   isCompact = false,
   isDesktop = true,
   hasMultiplePanes = false,
+  hiddenIndicatorCount = 0,
+  onShowIndicators,
   drawingCount = 0,
   onUndoDrawing,
   onCancelMode,
@@ -728,12 +732,24 @@ export function MainChart({
         )}
 
         {/* Active Overlays Legend Chips */}
-        {(overlays.length > 0 || compare) && (
+        {(overlays.length > 0 || hiddenIndicatorCount > 0 || compare) && (
           <div
             className={`flex items-center gap-1.5 pointer-events-auto ${
               isMobile ? 'flex-nowrap overflow-x-auto no-scrollbar max-w-full' : 'flex-wrap'
             }`}
           >
+            {hiddenIndicatorCount > 0 && onShowIndicators && (
+              <button
+                type="button"
+                onClick={onShowIndicators}
+                title="Restore hidden indicators"
+                className="shrink-0 flex items-center gap-1.5 rounded bg-surface/85 hover:bg-surface-hover backdrop-blur-sm border border-warn/35 px-2 py-0.5 text-[10px] text-fg-muted hover:text-fg transition-colors"
+              >
+                <EyeOff className="w-3 h-3 text-warn shrink-0" />
+                <span>{hiddenIndicatorCount} {hiddenIndicatorCount === 1 ? 'indicator' : 'indicators'} hidden</span>
+                <span className="text-accent font-semibold">Show</span>
+              </button>
+            )}
             {overlays.map((ov) => {
               const color = ov.plots[0]?.color || ov.def.defaultColor;
               const lastV = ov.plots[0]?.values.length ? ov.plots[0].values[ov.plots[0].values.length - 1] : null;
