@@ -7,6 +7,7 @@ import { createMarketDataMiddleware } from './marketApi.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, '../dist');
 const port = Number(process.env.PORT || 4173);
+const host = process.env.HOST || '127.0.0.1';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -40,6 +41,6 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(filePath).pipe(res);
 });
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`PulseTA server running at http://localhost:${port}`);
+server.listen(port, host, () => {
+  console.log(`PulseTA server running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port} (bind: ${host})`);
 });

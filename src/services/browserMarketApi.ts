@@ -2,15 +2,17 @@
 // Uses an ordered public CORS proxy failover chain with sticky routing,
 // cooldowns, JSON shape validation, and memory + sessionStorage TTL caching.
 
-import type { ChartPayload, MiniQuote, SearchResult } from '../types/market';
+import type { ChartPayload, FundamentalsPayload, MiniQuote, QuoteMeta, SearchResult } from '../types/market';
 import {
   DEFAULT_INTERVAL_FOR_RANGE,
+  FUNDAMENTAL_TS_TYPES,
   INTRADAY_INTERVALS,
   MAX_LOOKBACK_SEC_BY_INTERVAL,
   VALID_INTERVALS,
   VALID_RANGES,
   computeHasMoreLeft,
   normalizeYahooChart,
+  normalizeYahooFundamentals,
   normalizeYahooMiniQuote,
   normalizeYahooSearch,
   normalizeYahooTrending,
@@ -194,6 +196,11 @@ const isTrendingPayload = (json: unknown): boolean =>
   Array.isArray(
     (json as { finance?: { result?: Array<{ quotes?: unknown }> } }).finance?.result?.[0]?.quotes,
   );
+
+const isTimeseriesPayload = (json: unknown): boolean =>
+  typeof json === 'object' &&
+  json !== null &&
+  Array.isArray((json as { timeseries?: { result?: unknown } }).timeseries?.result);
 
 export async function fetchChartDataBrowser(
   rawSymbol: string,
@@ -392,4 +399,62 @@ export async function fetchMiniQuotesBrowser(rawSymbols: string[]): Promise<Mini
     Array.from({ length: Math.min(concurrency, symbols.length) }, () => worker()),
   );
   return results;
+}
+
+export async function fetchFundamentalsBrowser(
+  rawSymbol: string,
+  metaFallback?: Partial<QuoteMeta> | null,
+  refresh = false,
+): Promise<FundamentalsPayload> {
+  const symbol = sanitizeSymbol(rawSymbol);
+  if (!symbol) throw new Error('Missing or invalid symbol parameter.');
+
+  const cacheKey = `fundamentals:${symbol}`;
+  if (!refresh) {
+    const cached = getCache<FundamentalsPayload>(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const enc = encodeURIComponent(symbol);
+  const nowSec = Math.floor(Date.now() / 1000) + 86400 * 30;
+  const period1 = Math.floor(Date.now() / 1000) - 5 * 365 * 86400;
+  const tsTypes = FUNDAMENTAL_TS_TYPES.join(',');
+
+  const [tsRes, searchRes] = await Promise.allSettled([
+    fetchJsonViaProxies(
+      [
+        `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
+        `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
+      ],
+      isTimeseriesPayload,
+    ),
+    fetchJsonViaProxies(
+      [
+        `https://query1.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=5&newsCount=0`,
+        `https://query2.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=5&newsCount=0`,
+      ],
+      isSearchPayload,
+    ),
+  ]);
+
+  const timeseriesJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
+  const searchJson = searchRes.status === 'fulfilled' ? searchRes.value : null;
+
+  if (!timeseriesJson && !searchJson) {
+    throw new Error(`Unable to fetch fundamentals for ${symbol} via standalone CORS proxies.`);
+  }
+
+  const payload = normalizeYahooFundamentals({
+    symbol,
+    timeseriesJson,
+    searchJson,
+    metaFallback,
+    coverage: 'partial',
+    source: 'Yahoo Finance (Standalone)',
+    missingNote:
+      'Showing financial statements and derived ratios via standalone proxy. Full company bio, executives, earnings date, and analyst targets require server mode.',
+  });
+
+  setCache(cacheKey, payload, 1_800_000);
+  return payload;
 }

@@ -13,9 +13,16 @@
 - **Default Landing View:** Opens on the NASDAQ Composite (`^IXIC`, `1Y` / `1D`).
 - **Timeframes & Intervals:** Ranges `1D`, `5D`, `1M`, `3M`, `6M`, `YTD`, `1Y`, `2Y`, `5Y`, `10Y`, `MAX` and intervals from `1m` up to `3mo`.
 - **Synchronized Multi-Pane View:** Crosshair position and logical zoom/pan ranges stay synced between the main chart and all active indicator sub-panes.
+- **Hide / Show All Indicators:** Temporarily toggle all visible overlays, Volume Profile, and sub-panes off and back on without losing indicator configuration or chart zoom/pan position (split `Indicators N | Eye` control on desktop/tablet, `⋯` More sheet + restore pill on mobile).
 - **Continuous Left-Edge Backfill:** Panning toward the left edge fetches older historical windows in place without recreating charts or jumping the viewport.
 - **Symbol Comparison Overlay:** Overlay a second ticker normalized to percentage return on the left scale.
-- **CSV Export & Themes:** Export active OHLCV bars to CSV and toggle between Dark and Light themes (persisted in `localStorage`).
+- **Recent & Trending Search:** Symbol search displays saved recent lookups (`localStorage`, removable per chip or clearable) alongside lazy-loaded live Yahoo Finance US trending tickers.
+- **Build Info & Themes:** Version/commit badge under the PulseTA logo opens build details; toggle between Dark and Light themes (persisted in `localStorage`) and export active OHLCV bars to CSV.
+
+### Responsive Mobile & Tablet Experience
+- **Adaptive Layouts:** Docked side drawer on desktop (`>= 1024px`), overlay drawer with backdrop on tablet (`768–1023px`), and full-width views via a 6-tab bottom navigation bar (`Chart`, `Summary`, `Signals`, `Stats`, `Info`, `Watch`) on phone (`< 768px`).
+- **Hybrid `ChartToolbar`:** Single row on wide desktop, compact 2-row layout with horizontal scroll strips on narrowed PC/tablet (`640–1023px`), and a phone action bar with pinned `⋯` More bottom sheet on `< 640px`.
+- **Touch-First Ergonomics:** Pointer Events for drawing and range drag, preserved chart pan/zoom across mobile tabs, adaptive educational bottom sheets on touch devices, and safe-area inset handling.
 
 ### 44 Technical Indicators
 All indicators support parameter editing, custom colors, and quick presets (**Trend**, **Momentum**, **Volatility**):
@@ -31,6 +38,7 @@ All indicators support parameter editing, custom colors, and quick presets (**Tr
 - **Summary:** Stationary `2Y` daily **Technical Consensus** gauge aggregating 10 oscillators and 14 moving averages so ratings remain consistent when switching chart timeframes or panning.
 - **Signals:** Automated **Support & Resistance Zones**, **Pivot Points** (Standard, Fibonacci, Camarilla, Woodie), and **Candlestick Pattern** detection with click-to-focus on the chart.
 - **Stats:** **52-Week Range** bar plus 12 risk/return metrics: `Period Return`, `Ann. Return`, `Ann. Volatility`, `Max Drawdown`, `Sharpe (est.)`, `Green Bars`, `Best Bar`, `Worst Bar`, `Avg Volume`, `Rel. Volume`, `ATR (14) %`, and `Bars Analyzed`.
+- **Info (Company Information & Financials):** Lazy-loaded when opened — shows **Overview** (company bio, sector/industry, CEO, employees, upcoming earnings & ex-dividend dates, valuation & key metrics grid, profitability/growth bars, cash vs. debt health bar, analyst consensus & price target range) and **Financials** (annual/quarterly Income Statement, Balance Sheet, and Cash Flow with interactive SVG grouped bar charts and compact sticky-column tables). Includes an expandable **`FinancialsModal`** (full-width on desktop, sheet on mobile) with `YoY`/`QoQ` % changes, **Profile & Officers** tab, and CSV export. Gracefully adapts for ETFs/funds and non-equity instruments (indices, crypto, forex).
 - **Watchlist:** Live mini-quotes with sparklines, saved in `localStorage`.
 
 ### Performance & Range Analysis
@@ -72,7 +80,7 @@ npm run dev
 ```
 
 ### Production Build & Start
-Compiles TypeScript, builds static assets into `dist/`, and serves both the app and `/api/*` at `http://localhost:4173` (override port with `PORT`):
+Compiles TypeScript, builds static assets into `dist/`, and serves both the app and `/api/*` at `http://localhost:4173` (override port with `PORT`; set `HOST=0.0.0.0` to expose on your local LAN):
 ```bash
 npm run build
 npm start
@@ -84,13 +92,14 @@ npm run preview
 ```
 
 ### Standalone Single-File HTML Build
-Bundles the entire app (inline `<style>` CSS + classic IIFE `<script>` JS) into a single self-contained file at `dist-single/pulseta.html` (~669 kB raw / ~200 kB gzipped) with no server backend required:
+Bundles the entire app (inline `<style>` CSS + classic IIFE `<script>` JS) into a single self-contained file at `dist-single/pulseta.html` (~750 kB raw / ~218 kB gzipped) with no server backend required:
 ```bash
 npm run build:single
 ```
-- **Zero backend, static & `file://` ready:** Serve `dist-single/pulseta.html` from any static HTTP server or open it directly via `file://`. Google Fonts `<link>` tags are preserved; all `localStorage` writes are guarded for restricted contexts.
+- **Zero backend, static & `file://` ready:** Serve `dist-single/pulseta.html` from any static HTTP server or open it directly via `file://`. Google Fonts `<link>` tags are preserved; all `localStorage` and `sessionStorage` writes are guarded for restricted contexts.
 - **Public CORS proxy failover:** Live Yahoo Finance requests route through `proxy.cors.dev` → `api.allorigins.win/raw` → `api.codetabs.com` with sticky routing, `60s` cooldowns on failures (`401`/`403`/`429`/`5xx`/network/invalid JSON), and JSON shape validation.
-- **Rate-limit friendly caching:** Uses memory + `sessionStorage` TTL caching, reuses active bars for `Technical Consensus` when on `2Y`/`1D`, and lazily loads Watchlist mini-quotes (max concurrency `2`) when the **Watch** tab is opened.
+- **Company financials in standalone mode:** Fetches crumb-free Yahoo `fundamentals-timeseries` + `v1/finance/search` through the proxy chain to render full annual/quarterly statements and derived valuation/profitability ratios (fields requiring an authenticated Yahoo `quoteSummary` session, such as bio, executives, earnings date, and analyst targets, are noted as server-mode only).
+- **Rate-limit friendly caching:** Uses memory + `sessionStorage` TTL caching, reuses active bars for `Technical Consensus` when on `2Y`/`1D`, and lazily loads Watchlist mini-quotes, Yahoo trending tickers, and Company Info only when opened.
 - **Optional override:** Pass `?proxy=<encodedBaseUrl>` in the URL to prepend a custom CORS proxy URL.
 
 ---
@@ -105,7 +114,9 @@ No API keys are required. Both **Server Mode** (`server/marketApi.mjs`, serving 
 | :--- | :--- |
 | `GET /api/chart` | Historical OHLCV bars and quote metadata (supports range/interval queries and `period1`/`period2` backfill windows) |
 | `GET /api/search` | Ticker symbol search (`?q=...`) |
+| `GET /api/trending` | Live Yahoo Finance US trending tickers |
 | `GET /api/quotes` | Batch mini-quotes and 5-day sparklines for the watchlist (`?symbols=...`) |
+| `GET /api/fundamentals` | Company profile, key metrics, analyst targets, and annual/quarterly financial statements (`?symbol=...&refresh=1`) |
 | `GET /api/health` | Health check returning cache entry count and server timestamp |
 
 ---
@@ -115,26 +126,34 @@ No API keys are required. Both **Server Mode** (`server/marketApi.mjs`, serving 
 ```text
 .github/workflows/
   pages.yml                # GitHub Actions workflow deploying dist-single/pulseta.html to Pages
+buildInfo.mjs              # Build metadata injector (version, commit, builtAt, mode)
 vite.config.single.ts      # Single-file HTML build config (inlines CSS + IIFE JS, keeps Google Fonts)
 server/
-  index.mjs                # Standalone Node HTTP server serving dist/ and /api/*
-  marketApi.mjs            # Yahoo Finance /api/* proxy, failover, Stooq fallback & TTL cache
+  index.mjs                # Standalone Node HTTP server serving dist/ and /api/* (PORT & HOST env vars)
+  marketApi.mjs            # Yahoo Finance /api/* proxy, crumb cache, failover & TTL cache
 src/
-  App.tsx                  # Workspace layout, chart syncing, backfill & state
+  App.tsx                  # Workspace layout, chart syncing, backfill, lazy fundamentals & state
+  hooks/
+    useViewport.ts         # Responsive breakpoint & touch detection hook
   components/
-    TopBar.tsx             # Symbol search, live quote header, theme & drawer toggles
-    ChartToolbar.tsx       # Ranges, intervals, chart types, indicators, range & compare
-    DrawingRail.tsx        # Left drawing tool palette, magnet, undo & clear
-    DrawingOverlay.tsx     # SVG drawing & manual range selection overlay
+    TopBar.tsx             # Symbol search (recent + trending), build info, live quote header & toggles
+    ChartToolbar.tsx       # Hybrid responsive toolbar, indicator visibility toggle & More sheet
+    HorizontalScrollStrip.tsx # Wheel-friendly horizontal scroll strip with edge chevrons
+    MobileBottomNav.tsx    # 6-tab phone bottom navigation bar
+    DrawingRail.tsx        # Vertical (desktop/tablet) & horizontal (phone) drawing tool palette
+    DrawingOverlay.tsx     # Pointer-event drawing & manual range selection overlay
     PeriodPerformanceBar.tsx # Moving visible-window performance readout
-    MainChart.tsx          # Primary lightweight-charts canvas, overlays & markers
+    MainChart.tsx          # Primary lightweight-charts canvas, overlays, markers & restore pill
     IndicatorPane.tsx      # Synchronized sub-pane charts with collision-safe axis ticks
     IndicatorsModal.tsx    # Catalog modal with search & trend/momentum/volatility presets
     IndicatorSettingsModal.tsx # Per-indicator parameter & color editor
-    AnalysisDrawer.tsx     # Summary, Signals, Stats & Watchlist tabs
-    InfoTooltip.tsx        # Portal-based hover/click-to-pin educational tooltips
+    AnalysisDrawer.tsx     # Summary, Signals, Stats, Info & Watchlist tabs (docked/overlay/inline)
+    CompanyPanel.tsx       # Company overview, key metrics, analyst targets & compact financials
+    FinancialsModal.tsx    # Full-view financial statements, SVG charts, officers & CSV export
+    financialsHelpers.tsx  # Shared statement definitions & pure inline SVG grouped bar chart
+    InfoTooltip.tsx        # Adaptive desktop popover / mobile educational bottom sheet
   services/
-    yahooCore.mjs          # Shared pure Yahoo chart/search/quote normalization & lookback limits
+    yahooCore.mjs          # Shared pure Yahoo chart/search/trending/fundamentals normalizers
     yahooCore.d.mts        # TypeScript declarations for yahooCore.mjs
     browserMarketApi.ts    # Browser Yahoo client with public CORS proxy failover & TTL cache
     marketApi.ts           # Mode-switching API facade (/api/* vs browserMarketApi) & sample fallback
@@ -144,11 +163,11 @@ src/
     indicators.ts          # Computation engine for all 44 indicators
     analysis.ts            # Technical consensus, S/R, pivots, risk stats & volume profile
     patterns.ts            # Candlestick pattern detector
-    education.ts           # Educational copy for indicators, signals, patterns & stats
+    education.ts           # Educational copy for indicators, signals, patterns, stats & fundamentals
   types/
     market.ts              # Shared TypeScript interfaces
   utils/
-    format.ts              # Price, percent, volume, date, currency & CSV helpers
+    format.ts              # Price, percent, volume, compact money, ratios, date & CSV helpers
 ```
 
 ---
@@ -159,5 +178,11 @@ src/
 | :--- | :--- |
 | `/` | Focus symbol search |
 | `Shift + Drag` | Select a custom range on the chart |
-| `Esc` | Exit active drawing tool / range selection / clear selection |
+| `Esc` | Exit active drawing tool / range selection / clear selection / close modals |
 | Scroll / Drag | Zoom and pan synchronized chart panes |
+
+---
+
+## License
+
+MIT License — see [LICENSE.md](LICENSE.md) for the PulseTA license and third-party open-source notices (`lightweight-charts`, `fancy-canvas`, `lucide-react`, `react`, `react-dom`, `tailwindcss`, `vite`, `typescript`, and fonts).

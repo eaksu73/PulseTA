@@ -8,6 +8,7 @@ import type {
   ComputedIndicator,
   DrawingObject,
   DrawingTool,
+  FundamentalsPayload,
   IndicatorDef,
   MiniQuote,
   TimeRangeSelection,
@@ -16,6 +17,7 @@ import {
   IS_SINGLE_FILE,
   fetchChartData,
   fetchChartWindow,
+  fetchFundamentals,
   fetchMiniQuotes,
   generateSampleDataset,
   getBackfillChunkSeconds,
@@ -41,6 +43,8 @@ import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
 import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
+import { FinancialsModal } from './components/FinancialsModal';
+import type { StatementTabId } from './components/financialsHelpers';
 import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
 import { useViewport } from './hooks/useViewport';
 
@@ -134,6 +138,15 @@ export function App() {
   const [watchlist, setWatchlist] = useState<string[]>(() => readStorage('pulseta:watchlist', DEFAULT_WATCHLIST));
   const [watchlistQuotes, setWatchlistQuotes] = useState<MiniQuote[]>([]);
   const [resetSignal, setResetSignal] = useState(0);
+
+  // Lazy-loaded Company Info & Financials state (fetched only when Info tab or FinancialsModal opens)
+  const [fundamentals, setFundamentals] = useState<FundamentalsPayload | null>(null);
+  const [fundamentalsLoading, setFundamentalsLoading] = useState(false);
+  const [fundamentalsError, setFundamentalsError] = useState<string | null>(null);
+  const [financialsModalOpen, setFinancialsModalOpen] = useState(false);
+  const [financialsModalTab, setFinancialsModalTab] = useState<StatementTabId | 'profile'>('income');
+  const fundamentalsCacheRef = useRef<Map<string, FundamentalsPayload>>(new Map());
+  const fundamentalsReqIdRef = useRef(0);
 
   // Chart synchronization registry (tagged with datasetKey to prevent cross-timeframe range leaks)
   const chartsRef = useRef<
@@ -525,6 +538,67 @@ export function App() {
 
   const bars = payload?.bars || [];
   const quote = payload?.quote || null;
+  const isSampleSource = Boolean(payload?.source.includes('Sample'));
+
+  const infoVisible =
+    financialsModalOpen ||
+    (isMobile
+      ? mobileTab === 'company'
+      : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'company');
+
+  const loadFundamentalsForSymbol = useCallback(
+    async (sym: string, force = false) => {
+      const key = sym.trim().toUpperCase();
+      if (!key) return;
+      if (!force) {
+        const hit = fundamentalsCacheRef.current.get(key);
+        if (hit && Date.now() - hit.fetchedAt < 30 * 60_000) {
+          setFundamentals(hit);
+          setFundamentalsError(null);
+          setFundamentalsLoading(false);
+          return;
+        }
+      }
+      const reqId = ++fundamentalsReqIdRef.current;
+      setFundamentalsLoading(true);
+      setFundamentalsError(null);
+      try {
+        const meta = payloadRef.current?.quote?.symbol === key ? payloadRef.current.quote : null;
+        const data = await fetchFundamentals(key, meta, force);
+        if (reqId === fundamentalsReqIdRef.current) {
+          fundamentalsCacheRef.current.set(key, data);
+          setFundamentals(data);
+        }
+      } catch (err) {
+        if (reqId === fundamentalsReqIdRef.current) {
+          setFundamentals(null);
+          setFundamentalsError(err instanceof Error ? err.message : `Failed to load company info for ${key}`);
+        }
+      } finally {
+        if (reqId === fundamentalsReqIdRef.current) {
+          setFundamentalsLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  // Clear stale displayed fundamentals immediately when switching symbols
+  useEffect(() => {
+    const cached = fundamentalsCacheRef.current.get(symbol.trim().toUpperCase());
+    setFundamentals(cached && Date.now() - cached.fetchedAt < 30 * 60_000 ? cached : null);
+    setFundamentalsError(null);
+  }, [symbol]);
+
+  useEffect(() => {
+    if (!infoVisible || isSampleSource) return;
+    loadFundamentalsForSymbol(symbol, false);
+  }, [infoVisible, isSampleSource, symbol, loadFundamentalsForSymbol]);
+
+  const handleOpenFinancialsModal = useCallback((initialTab: StatementTabId | 'profile' = 'income') => {
+    setFinancialsModalTab(initialTab);
+    setFinancialsModalOpen(true);
+  }, []);
 
   // Compute all active indicators with per-uid structural caching so adding/removing
   // one indicator does NOT rebuild MainChart or sibling sub-panes.
@@ -749,7 +823,6 @@ export function App() {
   const sourceLabel = payload
     ? `${payload.source}${payload.cached ? ' (cached)' : ' · Live'}`
     : undefined;
-  const isSampleSource = Boolean(payload?.source.includes('Sample'));
 
   const handleToggleDrawer = () => {
     if (isDesktop) setDesktopDrawerOpen((v) => !v);
@@ -791,6 +864,9 @@ export function App() {
         onRefresh={() => {
           loadChart(symbol, range, interval, true);
           setConsensusRefreshKey((k) => k + 1);
+          if (infoVisible && !isSampleSource) {
+            loadFundamentalsForSymbol(symbol, true);
+          }
         }}
       />
 
@@ -1014,12 +1090,18 @@ export function App() {
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            fundamentals={fundamentals}
+            fundamentalsLoading={fundamentalsLoading}
+            fundamentalsError={fundamentalsError}
+            isSampleSource={isSampleSource}
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
             onClose={() => setMobileTab('chart')}
             onFocusPattern={handleFocusPattern}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+            onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
 
@@ -1037,12 +1119,18 @@ export function App() {
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            fundamentals={fundamentals}
+            fundamentalsLoading={fundamentalsLoading}
+            fundamentalsError={fundamentalsError}
+            isSampleSource={isSampleSource}
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
             onClose={() => setDesktopDrawerOpen(false)}
             onFocusPattern={handleFocusPattern}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+            onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
 
@@ -1060,12 +1148,18 @@ export function App() {
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            fundamentals={fundamentals}
+            fundamentalsLoading={fundamentalsLoading}
+            fundamentalsError={fundamentalsError}
+            isSampleSource={isSampleSource}
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
             onClose={() => setTabletDrawerOpen(false)}
             onFocusPattern={handleFocusPattern}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
+            onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
       </div>
@@ -1148,6 +1242,13 @@ export function App() {
         indicator={editingIndicator}
         onClose={() => setEditingUid(null)}
         onSave={handleSaveIndicator}
+      />
+
+      <FinancialsModal
+        open={financialsModalOpen}
+        fundamentals={fundamentals}
+        initialTab={financialsModalTab}
+        onClose={() => setFinancialsModalOpen(false)}
       />
     </div>
   );

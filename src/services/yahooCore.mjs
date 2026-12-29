@@ -254,3 +254,439 @@ export function normalizeYahooTrending(json, limit = 10) {
   }
   return out;
 }
+
+// Verified crumb-free keys for Yahoo Finance fundamentals-timeseries API.
+// Note: TotalRevenue returns empty for equities like AAPL; OperatingRevenue holds revenue.
+export const FUNDAMENTAL_TS_ANNUAL_TYPES = [
+  'annualOperatingRevenue',
+  'annualTotalRevenue',
+  'annualGrossProfit',
+  'annualOperatingIncome',
+  'annualEBIT',
+  'annualNormalizedEBITDA',
+  'annualNetIncome',
+  'annualNetIncomeCommonStockholders',
+  'annualResearchAndDevelopment',
+  'annualInterestExpense',
+  'annualTaxProvision',
+  'annualOrdinarySharesNumber',
+  'annualTotalAssets',
+  'annualCurrentAssets',
+  'annualTotalLiabilitiesNetMinorityInterest',
+  'annualCurrentLiabilities',
+  'annualStockholdersEquity',
+  'annualTotalDebt',
+  'annualNetDebt',
+  'annualCashCashEquivalentsAndShortTermInvestments',
+  'annualCashAndCashEquivalents',
+  'annualWorkingCapital',
+  'annualOperatingCashFlow',
+  'annualCapitalExpenditure',
+  'annualFreeCashFlow',
+];
+
+export const FUNDAMENTAL_TS_QUARTERLY_TYPES = [
+  'quarterlyOperatingRevenue',
+  'quarterlyTotalRevenue',
+  'quarterlyGrossProfit',
+  'quarterlyOperatingIncome',
+  'quarterlyNetIncome',
+  'quarterlyTotalAssets',
+  'quarterlyTotalDebt',
+  'quarterlyStockholdersEquity',
+  'quarterlyCashAndCashEquivalents',
+  'quarterlyOperatingCashFlow',
+  'quarterlyFreeCashFlow',
+];
+
+export const FUNDAMENTAL_TS_TYPES = [
+  ...FUNDAMENTAL_TS_ANNUAL_TYPES,
+  ...FUNDAMENTAL_TS_QUARTERLY_TYPES,
+];
+
+function rawNum(v) {
+  if (v == null) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'object' && 'raw' in v) {
+    const n = Number(v.raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function cleanStr(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return s ? s : null;
+}
+
+function formatPeriodLabel(asOfDate, periodType) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(asOfDate || ''));
+  if (!m) return String(asOfDate || '');
+  const yy = m[1].slice(2);
+  if (periodType === 'annual') return `FY${yy}`;
+  const month = Number(m[2]);
+  const q = Math.min(4, Math.max(1, Math.ceil(month / 3)));
+  return `Q${q} '${yy}`;
+}
+
+function parseTimeseriesPeriods(tsJson, periodType) {
+  const prefix = periodType === 'annual' ? 'annual' : 'quarterly';
+  const results = tsJson?.timeseries?.result;
+  if (!Array.isArray(results)) return { currency: 'USD', periods: [] };
+
+  const fieldMap = {
+    OperatingRevenue: 'revenue',
+    TotalRevenue: 'revenueAlt',
+    GrossProfit: 'grossProfit',
+    OperatingIncome: 'operatingIncome',
+    EBIT: 'ebit',
+    NormalizedEBITDA: 'ebitda',
+    NetIncome: 'netIncome',
+    NetIncomeCommonStockholders: 'netIncomeCommon',
+    ResearchAndDevelopment: 'researchAndDevelopment',
+    InterestExpense: 'interestExpense',
+    TaxProvision: 'taxProvision',
+    OrdinarySharesNumber: 'shares',
+    TotalAssets: 'totalAssets',
+    CurrentAssets: 'currentAssets',
+    TotalLiabilitiesNetMinorityInterest: 'totalLiabilities',
+    CurrentLiabilities: 'currentLiabilities',
+    StockholdersEquity: 'stockholdersEquity',
+    TotalDebt: 'totalDebt',
+    NetDebt: 'netDebt',
+    CashCashEquivalentsAndShortTermInvestments: 'cashAndShortTerm',
+    CashAndCashEquivalents: 'cash',
+    WorkingCapital: 'workingCapital',
+    OperatingCashFlow: 'operatingCashFlow',
+    CapitalExpenditure: 'capitalExpenditure',
+    FreeCashFlow: 'freeCashFlow',
+  };
+
+  const byDate = new Map();
+  let detectedCurrency = null;
+
+  for (const item of results) {
+    const typeKey = item?.meta?.type?.[0];
+    if (!typeKey || !typeKey.startsWith(prefix)) continue;
+    const suffix = typeKey.slice(prefix.length);
+    const destField = fieldMap[suffix];
+    if (!destField) continue;
+    const rows = item[typeKey];
+    if (!Array.isArray(rows)) continue;
+
+    for (const row of rows) {
+      const asOfDate = cleanStr(row?.asOfDate);
+      const val = rawNum(row?.reportedValue);
+      if (!asOfDate || val == null) continue;
+      if (!detectedCurrency && cleanStr(row?.currencyCode)) {
+        detectedCurrency = cleanStr(row.currencyCode);
+      }
+      let bucket = byDate.get(asOfDate);
+      if (!bucket) {
+        bucket = { asOfDate, currency: cleanStr(row?.currencyCode) || detectedCurrency || 'USD' };
+        byDate.set(asOfDate, bucket);
+      }
+      bucket[destField] = val;
+    }
+  }
+
+  const dates = Array.from(byDate.keys()).sort();
+  const periods = dates
+    .map((asOfDate) => {
+      const b = byDate.get(asOfDate);
+      const revenue = b.revenue ?? b.revenueAlt ?? null;
+      const netIncome = b.netIncome ?? b.netIncomeCommon ?? null;
+      const shares = b.shares ?? null;
+      const eps =
+        netIncome != null && shares != null && shares > 0
+          ? Number((netIncome / shares).toFixed(2))
+          : null;
+      return {
+        asOfDate,
+        periodLabel: formatPeriodLabel(asOfDate, periodType),
+        periodType,
+        currency: b.currency || detectedCurrency || 'USD',
+        revenue,
+        grossProfit: b.grossProfit ?? null,
+        operatingIncome: b.operatingIncome ?? null,
+        ebit: b.ebit ?? null,
+        ebitda: b.ebitda ?? null,
+        netIncome,
+        researchAndDevelopment: b.researchAndDevelopment ?? null,
+        interestExpense: b.interestExpense ?? null,
+        taxProvision: b.taxProvision ?? null,
+        shares,
+        eps,
+        totalAssets: b.totalAssets ?? null,
+        currentAssets: b.currentAssets ?? null,
+        totalLiabilities: b.totalLiabilities ?? null,
+        currentLiabilities: b.currentLiabilities ?? null,
+        stockholdersEquity: b.stockholdersEquity ?? null,
+        totalDebt: b.totalDebt ?? null,
+        netDebt: b.netDebt ?? null,
+        cashAndShortTerm: b.cashAndShortTerm ?? b.cash ?? null,
+        cash: b.cash ?? null,
+        workingCapital: b.workingCapital ?? null,
+        operatingCashFlow: b.operatingCashFlow ?? null,
+        capitalExpenditure: b.capitalExpenditure ?? null,
+        freeCashFlow: b.freeCashFlow ?? null,
+      };
+    })
+    .filter((p) => p.revenue != null || p.netIncome != null || p.totalAssets != null || p.freeCashFlow != null);
+
+  return { currency: detectedCurrency || 'USD', periods };
+}
+
+function growthRatio(curr, prev) {
+  if (curr == null || prev == null || prev === 0) return null;
+  return (curr - prev) / Math.abs(prev);
+}
+
+export function normalizeYahooFundamentals({
+  symbol,
+  quoteSummaryJson = null,
+  timeseriesJson = null,
+  searchJson = null,
+  metaFallback = null,
+  coverage = 'full',
+  source = 'Yahoo Finance',
+  missingNote = null,
+}) {
+  const qs = quoteSummaryJson?.quoteSummary?.result?.[0] || null;
+  const ap = qs?.assetProfile || null;
+  const sd = qs?.summaryDetail || null;
+  const fd = qs?.financialData || null;
+  const ks = qs?.defaultKeyStatistics || null;
+  const pr = qs?.price || null;
+  const ce = qs?.calendarEvents || null;
+  const rt = qs?.recommendationTrend?.trend?.[0] || null;
+
+  // Match exact symbol from searchJson when available (single-file sector/industry fallback)
+  const searchQuotes = Array.isArray(searchJson?.quotes) ? searchJson.quotes : [];
+  const exactSearch =
+    searchQuotes.find((q) => sanitizeSymbol(q?.symbol) === sanitizeSymbol(symbol)) ||
+    searchQuotes[0] ||
+    null;
+
+  const annualParsed = parseTimeseriesPeriods(timeseriesJson, 'annual');
+  const quarterlyParsed = parseTimeseriesPeriods(timeseriesJson, 'quarterly');
+  const annual = annualParsed.periods;
+  const quarterly = quarterlyParsed.periods;
+  const latestA = annual.length > 0 ? annual[annual.length - 1] : null;
+  const prevA = annual.length > 1 ? annual[annual.length - 2] : null;
+
+  const currency =
+    cleanStr(pr?.currency) ||
+    cleanStr(fd?.financialCurrency) ||
+    cleanStr(metaFallback?.currency) ||
+    annualParsed.currency ||
+    'USD';
+
+  const officersRaw = Array.isArray(ap?.companyOfficers) ? ap.companyOfficers : [];
+  const officers = officersRaw.slice(0, 8).map((o) => ({
+    name: cleanStr(o?.name) || '—',
+    title: cleanStr(o?.title) || '—',
+    age: rawNum(o?.age),
+    totalPay: rawNum(o?.totalPay),
+    exercisedValue: rawNum(o?.exercisedValue),
+  }));
+  const ceoObj = officers.find((o) => /\bCEO\b|Chief Executive/i.test(o.title)) || officers[0] || null;
+
+  const instrumentType =
+    cleanStr(pr?.quoteType) ||
+    cleanStr(exactSearch?.quoteType) ||
+    cleanStr(metaFallback?.instrumentType) ||
+    'EQUITY';
+
+  const profile = {
+    symbol: cleanStr(pr?.symbol) || sanitizeSymbol(symbol),
+    name:
+      cleanStr(pr?.longName) ||
+      cleanStr(pr?.shortName) ||
+      cleanStr(exactSearch?.longname) ||
+      cleanStr(exactSearch?.shortname) ||
+      cleanStr(metaFallback?.name) ||
+      sanitizeSymbol(symbol),
+    shortName:
+      cleanStr(pr?.shortName) ||
+      cleanStr(exactSearch?.shortname) ||
+      cleanStr(metaFallback?.shortName) ||
+      sanitizeSymbol(symbol),
+    instrumentType,
+    exchange:
+      cleanStr(pr?.exchangeName) ||
+      cleanStr(exactSearch?.exchDisp) ||
+      cleanStr(exactSearch?.exchange) ||
+      cleanStr(metaFallback?.exchange) ||
+      '',
+    currency,
+    sector: cleanStr(ap?.sector) || cleanStr(exactSearch?.sectorDisp) || cleanStr(exactSearch?.sector),
+    industry: cleanStr(ap?.industry) || cleanStr(exactSearch?.industryDisp) || cleanStr(exactSearch?.industry),
+    website: cleanStr(ap?.website),
+    summary: cleanStr(ap?.longBusinessSummary),
+    address: cleanStr(ap?.address1),
+    city: cleanStr(ap?.city),
+    state: cleanStr(ap?.state),
+    country: cleanStr(ap?.country),
+    phone: cleanStr(ap?.phone),
+    fullTimeEmployees: rawNum(ap?.fullTimeEmployees),
+    ceo: ceoObj ? ceoObj.name : null,
+    officers,
+    category: cleanStr(ks?.category),
+    fundFamily: cleanStr(ks?.fundFamily),
+  };
+
+  // Price & derived valuation fallbacks (especially useful in partial single-file mode)
+  const price = rawNum(pr?.regularMarketPrice) ?? rawNum(fd?.currentPrice) ?? rawNum(metaFallback?.price);
+  const shares = rawNum(ks?.sharesOutstanding) ?? latestA?.shares ?? null;
+  const derivedMarketCap = price != null && shares != null && shares > 0 ? price * shares : null;
+  const marketCap = rawNum(sd?.marketCap) ?? rawNum(pr?.marketCap) ?? derivedMarketCap;
+
+  const derivedEps = latestA?.eps ?? null;
+  const trailingEps = rawNum(ks?.trailingEps) ?? derivedEps;
+  const derivedPE =
+    price != null && trailingEps != null && trailingEps > 0 ? price / trailingEps : null;
+  const trailingPE = rawNum(sd?.trailingPE) ?? derivedPE;
+
+  const totalRevenue = rawNum(fd?.totalRevenue) ?? latestA?.revenue ?? null;
+  const totalDebt = rawNum(fd?.totalDebt) ?? latestA?.totalDebt ?? null;
+  const totalCash = rawNum(fd?.totalCash) ?? latestA?.cashAndShortTerm ?? null;
+  const derivedEV =
+    marketCap != null && totalDebt != null && totalCash != null
+      ? marketCap + totalDebt - totalCash
+      : null;
+  const enterpriseValue = rawNum(ks?.enterpriseValue) ?? derivedEV;
+
+  const derivedPB =
+    marketCap != null && latestA?.stockholdersEquity != null && latestA.stockholdersEquity > 0
+      ? marketCap / latestA.stockholdersEquity
+      : null;
+  const derivedPS =
+    marketCap != null && totalRevenue != null && totalRevenue > 0
+      ? marketCap / totalRevenue
+      : null;
+  const derivedEvToEbitda =
+    enterpriseValue != null && latestA?.ebitda != null && latestA.ebitda > 0
+      ? enterpriseValue / latestA.ebitda
+      : null;
+
+  // Yahoo financialData.debtToEquity is expressed as percentage (e.g., 147.25 = 1.47x).
+  const qsDte = rawNum(fd?.debtToEquity);
+  const derivedDte =
+    latestA?.totalDebt != null && latestA?.stockholdersEquity != null && latestA.stockholdersEquity > 0
+      ? latestA.totalDebt / latestA.stockholdersEquity
+      : null;
+
+  const derivedGrossMargin =
+    latestA?.grossProfit != null && latestA?.revenue != null && latestA.revenue > 0
+      ? latestA.grossProfit / latestA.revenue
+      : null;
+  const derivedOpMargin =
+    latestA?.operatingIncome != null && latestA?.revenue != null && latestA.revenue > 0
+      ? latestA.operatingIncome / latestA.revenue
+      : null;
+  const derivedNetMargin =
+    latestA?.netIncome != null && latestA?.revenue != null && latestA.revenue > 0
+      ? latestA.netIncome / latestA.revenue
+      : null;
+  const derivedRoe =
+    latestA?.netIncome != null && latestA?.stockholdersEquity != null && latestA.stockholdersEquity > 0
+      ? latestA.netIncome / latestA.stockholdersEquity
+      : null;
+  const derivedRoa =
+    latestA?.netIncome != null && latestA?.totalAssets != null && latestA.totalAssets > 0
+      ? latestA.netIncome / latestA.totalAssets
+      : null;
+  const derivedCurrentRatio =
+    latestA?.currentAssets != null && latestA?.currentLiabilities != null && latestA.currentLiabilities > 0
+      ? latestA.currentAssets / latestA.currentLiabilities
+      : null;
+
+  const earningsDates = Array.isArray(ce?.earnings?.earningsDate) ? ce.earnings.earningsDate : [];
+  const nextEarningsDate = rawNum(earningsDates[0]);
+  const exDividendDate = rawNum(sd?.exDividendDate) ?? rawNum(ce?.exDividendDate);
+
+  const metrics = {
+    marketCap,
+    enterpriseValue,
+    trailingPE,
+    forwardPE: rawNum(sd?.forwardPE) ?? rawNum(ks?.forwardPE),
+    pegRatio: rawNum(ks?.pegRatio),
+    priceToBook: rawNum(ks?.priceToBook) ?? derivedPB,
+    priceToSales: rawNum(sd?.priceToSalesTrailing12Months) ?? derivedPS,
+    evToRevenue: rawNum(ks?.enterpriseToRevenue) ?? (enterpriseValue != null && totalRevenue ? enterpriseValue / totalRevenue : null),
+    evToEbitda: rawNum(ks?.enterpriseToEbitda) ?? derivedEvToEbitda,
+    trailingEps,
+    forwardEps: rawNum(ks?.forwardEps),
+    bookValue: rawNum(ks?.bookValue) ?? (latestA?.stockholdersEquity != null && shares ? latestA.stockholdersEquity / shares : null),
+    dividendRate: rawNum(sd?.dividendRate),
+    dividendYield: rawNum(sd?.dividendYield) ?? rawNum(sd?.yield),
+    payoutRatio: rawNum(sd?.payoutRatio),
+    exDividendDate,
+    beta: rawNum(sd?.beta) ?? rawNum(ks?.beta) ?? rawNum(ks?.beta3Year),
+    sharesOutstanding: shares,
+    shortPercentOfFloat: rawNum(ks?.shortPercentOfFloat),
+    totalRevenue,
+    revenueGrowth: rawNum(fd?.revenueGrowth) ?? growthRatio(latestA?.revenue, prevA?.revenue),
+    earningsGrowth: rawNum(fd?.earningsGrowth) ?? growthRatio(latestA?.netIncome, prevA?.netIncome),
+    grossMargin: rawNum(fd?.grossMargins) ?? derivedGrossMargin,
+    operatingMargin: rawNum(fd?.operatingMargins) ?? derivedOpMargin,
+    profitMargin: rawNum(fd?.profitMargins) ?? derivedNetMargin,
+    returnOnEquity: rawNum(fd?.returnOnEquity) ?? derivedRoe,
+    returnOnAssets: rawNum(fd?.returnOnAssets) ?? derivedRoa,
+    debtToEquity: qsDte != null ? qsDte / 100 : derivedDte,
+    currentRatio: rawNum(fd?.currentRatio) ?? derivedCurrentRatio,
+    quickRatio: rawNum(fd?.quickRatio),
+    totalCash,
+    totalDebt,
+    operatingCashflow: rawNum(fd?.operatingCashflow) ?? latestA?.operatingCashFlow ?? null,
+    freeCashflow: rawNum(fd?.freeCashflow) ?? latestA?.freeCashFlow ?? null,
+    nextEarningsDate,
+    totalAssets: rawNum(sd?.totalAssets),
+    expenseRatio: rawNum(sd?.annualReportExpenseRatio) ?? rawNum(ks?.annualReportExpenseRatio),
+    ytdReturn: rawNum(ks?.ytdReturn),
+    threeYearAvgReturn: rawNum(ks?.threeYearAverageReturn),
+  };
+
+  const hasAnalyst =
+    fd &&
+    (rawNum(fd.targetMeanPrice) != null ||
+      cleanStr(fd.recommendationKey) != null ||
+      (rt && (rawNum(rt.strongBuy) || rawNum(rt.buy) || rawNum(rt.hold) || rawNum(rt.sell) || rawNum(rt.strongSell))));
+
+  const analyst = hasAnalyst
+    ? {
+        recommendationKey: cleanStr(fd?.recommendationKey),
+        numberOfAnalysts: rawNum(fd?.numberOfAnalystOpinions),
+        targetCurrent: price,
+        targetLow: rawNum(fd?.targetLowPrice),
+        targetMean: rawNum(fd?.targetMeanPrice),
+        targetMedian: rawNum(fd?.targetMedianPrice),
+        targetHigh: rawNum(fd?.targetHighPrice),
+        strongBuy: Math.round(rawNum(rt?.strongBuy) ?? 0),
+        buy: Math.round(rawNum(rt?.buy) ?? 0),
+        hold: Math.round(rawNum(rt?.hold) ?? 0),
+        sell: Math.round(rawNum(rt?.sell) ?? 0),
+        strongSell: Math.round(rawNum(rt?.strongSell) ?? 0),
+      }
+    : null;
+
+  return {
+    symbol: profile.symbol,
+    source,
+    coverage,
+    missingNote,
+    fetchedAt: Date.now(),
+    cached: false,
+    profile,
+    metrics,
+    analyst,
+    statements: {
+      currency,
+      annual,
+      quarterly,
+    },
+  };
+}

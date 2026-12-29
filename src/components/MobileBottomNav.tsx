@@ -1,4 +1,4 @@
-import { BarChart3, CandlestickChart, Gauge, Sparkles, Star } from 'lucide-react';
+import { BarChart3, Building2, CandlestickChart, Gauge, Sparkles, Star } from 'lucide-react';
 import type { AnalysisTabId } from './AnalysisDrawer';
 
 export type MobileTabId = 'chart' | AnalysisTabId;
@@ -18,6 +18,7 @@ const ITEMS: {
   { id: 'summary', label: 'Summary', icon: Gauge },
   { id: 'signals', label: 'Signals', icon: Sparkles },
   { id: 'stats', label: 'Stats', icon: BarChart3 },
+  { id: 'company', label: 'Info', icon: Building2 },
   { id: 'watchlist', label: 'Watch', icon: Star },
 ];
 
@@ -27,7 +28,7 @@ export function MobileBottomNav({ activeTab, onSelectTab, patternCount }: Mobile
       aria-label="Primary navigation"
       className="md:hidden shrink-0 bg-surface border-t border-border pb-safe z-30 select-none"
     >
-      <div className="grid grid-cols-5 h-[52px]">
+      <div className="grid grid-cols-6 h-[52px]">
         {ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;

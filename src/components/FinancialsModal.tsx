@@ -1,0 +1,362 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Download, ExternalLink, Users, X } from 'lucide-react';
+import type { FundamentalsPayload } from '../types/market';
+import { exportStatementToCsv, formatCompactMoney, formatPercent } from '../utils/format';
+import {
+  CHART_SERIES_BY_STATEMENT,
+  GroupedBarChart,
+  STATEMENT_ROWS,
+  computeChangePct,
+  formatStatementCell,
+  type StatementTabId,
+} from './financialsHelpers';
+
+interface FinancialsModalProps {
+  open: boolean;
+  fundamentals: FundamentalsPayload | null;
+  initialTab?: StatementTabId | 'profile';
+  onClose: () => void;
+}
+
+export function FinancialsModal({
+  open,
+  fundamentals,
+  initialTab = 'income',
+  onClose,
+}: FinancialsModalProps) {
+  const [tab, setTab] = useState<StatementTabId | 'profile'>(initialTab);
+  const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>('annual');
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open || !fundamentals) return null;
+
+  const { profile, statements } = fundamentals;
+  const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
+  const isStatement = tab !== 'profile';
+  const rows = isStatement
+    ? STATEMENT_ROWS[tab].filter((row) =>
+        periods.some((p) => {
+          const v = p[row.key];
+          return typeof v === 'number' && Number.isFinite(v);
+        }),
+      )
+    : [];
+
+  const handleExport = () => {
+    if (!isStatement || !periods.length) return;
+    exportStatementToCsv(
+      profile.symbol,
+      tab,
+      periodType,
+      rows.map((r) => ({
+        label: r.label,
+        values: periods.map((p) => (typeof p[r.key] === 'number' ? (p[r.key] as number) : null)),
+      })),
+      periods.map((p) => `${p.periodLabel} (${p.asOfDate})`),
+    );
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-[2px] flex items-end md:items-center justify-center md:p-6"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${profile.symbol} Financials`}
+        className="w-full md:max-w-4xl h-[92dvh] md:h-auto md:max-h-[88dvh] bg-surface border border-border-strong md:rounded-2xl rounded-t-2xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-accent-soft text-accent">
+                {profile.symbol}
+              </span>
+              <h2 className="text-sm md:text-base font-bold text-fg truncate">{profile.name}</h2>
+            </div>
+            <div className="text-[11px] text-fg-subtle mt-0.5 flex flex-wrap items-center gap-x-2">
+              {profile.sector && <span>{profile.sector}</span>}
+              {profile.industry && <span>· {profile.industry}</span>}
+              <span>· {statements.currency}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {isStatement && periods.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExport}
+                className="h-8 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[11px] font-semibold text-fg-muted hover:text-fg inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export CSV</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg hover:bg-surface-hover text-fg-subtle hover:text-fg transition-colors"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Tabs + Period toggle */}
+        <div className="px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 shrink-0 bg-surface-2/30">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: 'income', label: 'Income Statement' },
+                { id: 'balance', label: 'Balance Sheet' },
+                { id: 'cashflow', label: 'Cash Flow' },
+                { id: 'profile', label: 'Profile & Officers' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  tab === t.id
+                    ? 'bg-accent text-white shadow-sm'
+                    : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {isStatement && (
+            <div className="inline-flex rounded-lg bg-surface border border-border p-0.5 shrink-0">
+              {(['annual', 'quarterly'] as const).map((pt) => (
+                <button
+                  key={pt}
+                  type="button"
+                  onClick={() => setPeriodType(pt)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors ${
+                    periodType === pt ? 'bg-accent-soft text-accent' : 'text-fg-subtle hover:text-fg'
+                  }`}
+                >
+                  {pt}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 pb-safe space-y-4">
+          {isStatement ? (
+            <>
+              <GroupedBarChart
+                periods={periods}
+                series={CHART_SERIES_BY_STATEMENT[tab]}
+                currency={statements.currency}
+                height={190}
+              />
+
+              {periods.length > 0 && rows.length > 0 ? (
+                <div className="rounded-xl border border-border overflow-x-auto bg-surface">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-surface-2/80 border-b border-border">
+                        <th className="text-left font-semibold text-fg-subtle px-3 py-2.5 sticky left-0 bg-surface-2 z-10 min-w-[160px]">
+                          Line Item ({statements.currency})
+                        </th>
+                        {periods.map((p) => (
+                          <th key={p.asOfDate} className="text-right px-3 py-2 whitespace-nowrap">
+                            <div className="font-mono font-semibold text-fg">{p.periodLabel}</div>
+                            <div className="text-[9px] font-normal text-fg-subtle">{p.asOfDate}</div>
+                          </th>
+                        ))}
+                        {periods.length >= 2 && (
+                          <th className="text-right font-semibold text-fg-subtle px-3 py-2.5 whitespace-nowrap">
+                            {periodType === 'annual' ? 'YoY' : 'QoQ'}
+                          </th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {rows.map((row) => {
+                        const latestRaw = periods[periods.length - 1]?.[row.key];
+                        const prevRaw = periods.length >= 2 ? periods[periods.length - 2]?.[row.key] : null;
+                        const delta = computeChangePct(
+                          typeof latestRaw === 'number' ? latestRaw : null,
+                          typeof prevRaw === 'number' ? prevRaw : null,
+                        );
+                        return (
+                          <tr
+                            key={String(row.key)}
+                            className={`hover:bg-surface-2/40 ${row.emphasize ? 'bg-surface-2/25' : ''}`}
+                          >
+                            <td
+                              className={`px-3 py-2 sticky left-0 bg-surface z-10 whitespace-nowrap ${
+                                row.emphasize ? 'font-semibold text-fg' : 'text-fg-muted'
+                              }`}
+                            >
+                              {row.label}
+                            </td>
+                            {periods.map((p) => {
+                              const raw = p[row.key];
+                              const val = typeof raw === 'number' ? raw : null;
+                              return (
+                                <td
+                                  key={p.asOfDate}
+                                  className={`text-right font-mono tabular-nums px-3 py-2 whitespace-nowrap ${
+                                    row.emphasize ? 'font-semibold text-fg' : 'text-fg-muted'
+                                  } ${val != null && val < 0 ? 'text-bear' : ''}`}
+                                >
+                                  {formatStatementCell(val, row.kind, statements.currency)}
+                                </td>
+                              );
+                            })}
+                            {periods.length >= 2 && (
+                              <td
+                                className={`text-right font-mono tabular-nums px-3 py-2 whitespace-nowrap text-[11px] font-semibold ${
+                                  delta == null
+                                    ? 'text-fg-subtle'
+                                    : delta >= 0
+                                      ? 'text-bull'
+                                      : 'text-bear'
+                                }`}
+                              >
+                                {delta != null ? formatPercent(delta, 1) : '—'}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-xs text-fg-subtle text-center py-8">
+                  No {periodType} data reported for this statement.
+                </div>
+              )}
+
+              <div className="text-[10px] text-fg-subtle text-right">
+                Source: {fundamentals.source} · {fundamentals.coverage === 'full' ? 'Full coverage' : 'Standalone proxy'}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              {profile.summary && (
+                <div className="rounded-xl bg-surface-2/50 border border-border p-4 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    Business Description
+                  </div>
+                  <p className="text-xs text-fg-muted leading-relaxed">{profile.summary}</p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-surface-2/50 border border-border p-3.5 space-y-1.5 text-xs">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                    Corporate Details
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-fg-subtle">Exchange</span>
+                    <span className="text-fg font-medium">{profile.exchange || '—'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-fg-subtle">Sector</span>
+                    <span className="text-fg font-medium">{profile.sector || '—'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-fg-subtle">Industry</span>
+                    <span className="text-fg font-medium text-right">{profile.industry || '—'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-fg-subtle">Employees</span>
+                    <span className="text-fg font-mono">
+                      {profile.fullTimeEmployees != null ? profile.fullTimeEmployees.toLocaleString('en-US') : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-surface-2/50 border border-border p-3.5 space-y-1.5 text-xs">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                    Headquarters &amp; Links
+                  </div>
+                  <div className="text-fg-muted">
+                    {[profile.address, [profile.city, profile.state, profile.country].filter(Boolean).join(', ')]
+                      .filter(Boolean)
+                      .join(' · ') || '—'}
+                  </div>
+                  {profile.phone && <div className="font-mono text-fg-muted">{profile.phone}</div>}
+                  {profile.website && (
+                    <a
+                      href={profile.website}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-accent hover:underline font-medium pt-1"
+                    >
+                      {profile.website.replace(/^https?:\/\//, '')}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {profile.officers.length > 0 ? (
+                <div className="rounded-xl border border-border overflow-x-auto bg-surface">
+                  <div className="px-3 py-2 bg-surface-2/70 border-b border-border flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    <Users className="w-3 h-3" />
+                    Key Executives
+                  </div>
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-border text-fg-subtle">
+                        <th className="text-left px-3 py-2 font-semibold">Name</th>
+                        <th className="text-left px-3 py-2 font-semibold">Title</th>
+                        <th className="text-right px-3 py-2 font-semibold">Age</th>
+                        <th className="text-right px-3 py-2 font-semibold">Total Pay</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {profile.officers.map((o) => (
+                        <tr key={`${o.name}-${o.title}`} className="hover:bg-surface-2/40">
+                          <td className="px-3 py-2 font-medium text-fg whitespace-nowrap">{o.name}</td>
+                          <td className="px-3 py-2 text-fg-muted">{o.title}</td>
+                          <td className="px-3 py-2 text-right font-mono text-fg-muted">{o.age ?? '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-fg-muted whitespace-nowrap">
+                            {o.totalPay != null ? formatCompactMoney(o.totalPay, profile.currency, 2) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-xs text-fg-subtle text-center py-6 rounded-xl bg-surface-2/40 border border-border">
+                  {fundamentals.missingNote || 'Executive details are not available for this ticker.'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

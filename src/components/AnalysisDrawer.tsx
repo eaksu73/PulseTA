@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type {
+  FundamentalsPayload,
   MiniQuote,
   PatternMatch,
   PivotMethod,
@@ -22,9 +23,11 @@ import {
 } from '../ta/education';
 import type { Bar } from '../types/market';
 import { formatPercent, formatPrice, formatVolume } from '../utils/format';
+import { CompanyPanel } from './CompanyPanel';
+import type { StatementTabId } from './financialsHelpers';
 import { InfoTooltip } from './InfoTooltip';
 
-export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'watchlist';
+export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'company' | 'watchlist';
 
 interface AnalysisDrawerProps {
   open: boolean;
@@ -39,12 +42,18 @@ interface AnalysisDrawerProps {
   patterns: PatternMatch[];
   srLevels: SupportResistanceLevel[];
   stats: RiskStats | null;
+  fundamentals: FundamentalsPayload | null;
+  fundamentalsLoading: boolean;
+  fundamentalsError: string | null;
+  isSampleSource?: boolean;
   watchlistQuotes: MiniQuote[];
   activeSymbol: string;
   onClose: () => void;
   onFocusPattern: (time: number) => void;
   onSelectSymbol: (symbol: string) => void;
   onRemoveWatch: (symbol: string) => void;
+  onRetryFundamentals: () => void;
+  onOpenFinancialsModal: (initialTab?: StatementTabId | 'profile') => void;
 }
 
 type TabId = AnalysisTabId;
@@ -150,12 +159,18 @@ export function AnalysisDrawer({
   patterns,
   srLevels,
   stats,
+  fundamentals,
+  fundamentalsLoading,
+  fundamentalsError,
+  isSampleSource = false,
   watchlistQuotes,
   activeSymbol,
   onClose,
   onFocusPattern,
   onSelectSymbol,
   onRemoveWatch,
+  onRetryFundamentals,
+  onOpenFinancialsModal,
 }: AnalysisDrawerProps) {
   const [internalTab, setInternalTab] = useState<TabId>('summary');
   const tab = activeTab ?? internalTab;
@@ -174,12 +189,13 @@ export function AnalysisDrawer({
 
   const headerEl = mode !== 'inline' && (
     <div className="flex items-center justify-between px-2 pt-2 pb-0 border-b border-border shrink-0">
-      <div className="flex items-center gap-0.5">
+      <div className="flex items-center gap-0.5 min-w-0">
         {(
           [
             { id: 'summary', label: 'Summary' },
             { id: 'signals', label: 'Signals' },
             { id: 'stats', label: 'Stats' },
+            { id: 'company', label: 'Info' },
             { id: 'watchlist', label: 'Watch' },
           ] as { id: TabId; label: string }[]
         ).map((t) => (
@@ -187,7 +203,7 @@ export function AnalysisDrawer({
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`px-2.5 py-2 text-[11px] font-semibold border-b-2 transition-colors ${
+            className={`px-2 py-2 text-[11px] font-semibold border-b-2 whitespace-nowrap transition-colors ${
               tab === t.id
                 ? 'border-accent text-accent'
                 : 'border-transparent text-fg-muted hover:text-fg'
@@ -534,6 +550,19 @@ export function AnalysisDrawer({
               <StatCard label="Bars Analyzed" value={String(stats.barCount)} />
             </div>
           </div>
+        )}
+
+        {tab === 'company' && (
+          <CompanyPanel
+            symbol={activeSymbol}
+            quote={quote}
+            fundamentals={fundamentals}
+            loading={fundamentalsLoading}
+            error={fundamentalsError}
+            isSampleSource={isSampleSource}
+            onRetry={onRetryFundamentals}
+            onOpenModal={onOpenFinancialsModal}
+          />
         )}
 
         {tab === 'watchlist' && (

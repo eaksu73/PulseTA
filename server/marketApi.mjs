@@ -5,12 +5,14 @@
 
 import {
   DEFAULT_INTERVAL_FOR_RANGE,
+  FUNDAMENTAL_TS_TYPES,
   INTRADAY_INTERVALS,
   MAX_LOOKBACK_SEC_BY_INTERVAL,
   VALID_INTERVALS,
   VALID_RANGES,
   computeHasMoreLeft,
   normalizeYahooChart,
+  normalizeYahooFundamentals,
   normalizeYahooMiniQuote,
   normalizeYahooSearch,
   normalizeYahooTrending,
@@ -325,6 +327,161 @@ async function handleTrending(res) {
   }
 }
 
+// Cached Yahoo Finance session cookie + crumb for v10/finance/quoteSummary
+let yahooSession = { cookie: '', crumb: '', expiresAt: 0 };
+let yahooSessionInflight = null;
+
+async function getYahooCrumbSession(force = false) {
+  if (!force && yahooSession.crumb && yahooSession.cookie && Date.now() < yahooSession.expiresAt) {
+    return yahooSession;
+  }
+  if (yahooSessionInflight) return yahooSessionInflight;
+
+  yahooSessionInflight = (async () => {
+    try {
+      const c1 = await fetch('https://fc.yahoo.com/', {
+        headers: { 'User-Agent': UA },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(7000),
+      });
+      const setCookies =
+        typeof c1.headers.getSetCookie === 'function'
+          ? c1.headers.getSetCookie()
+          : [c1.headers.get('set-cookie')].filter(Boolean);
+      const cookie = setCookies.map((c) => String(c).split(';')[0]).filter(Boolean).join('; ');
+      if (!cookie) throw new Error('No Yahoo session cookie received');
+
+      let crumb = '';
+      for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+        const c2 = await fetch(`https://${host}/v1/test/getcrumb`, {
+          headers: { 'User-Agent': UA, Cookie: cookie },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!c2.ok) continue;
+        const text = (await c2.text()).trim();
+        if (text && !text.startsWith('{') && !text.startsWith('<')) {
+          crumb = text;
+          break;
+        }
+      }
+      if (!crumb) throw new Error('Failed to fetch Yahoo crumb');
+
+      yahooSession = { cookie, crumb, expiresAt: Date.now() + 20 * 60_000 };
+      return yahooSession;
+    } finally {
+      yahooSessionInflight = null;
+    }
+  })();
+
+  return yahooSessionInflight;
+}
+
+async function fetchQuoteSummary(symbol) {
+  const modules = 'assetProfile,summaryDetail,financialData,defaultKeyStatistics,price,calendarEvents,recommendationTrend';
+  const enc = encodeURIComponent(symbol);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sess = await getYahooCrumbSession(attempt === 1);
+    const crumbEnc = encodeURIComponent(sess.crumb);
+    let lastStatus = 0;
+    for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+      const url = `https://${host}/v10/finance/quoteSummary/${enc}?modules=${modules}&crumb=${crumbEnc}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const resp = await fetch(url, {
+          headers: {
+            'User-Agent': UA,
+            Accept: 'application/json',
+            Cookie: sess.cookie,
+          },
+          signal: ctrl.signal,
+        });
+        lastStatus = resp.status;
+        if (resp.status === 401 || resp.status === 403) {
+          // Force crumb refresh on next attempt
+          yahooSession = { cookie: '', crumb: '', expiresAt: 0 };
+          break;
+        }
+        if (!resp.ok) continue;
+        return await resp.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (lastStatus !== 401 && lastStatus !== 403) {
+      throw new Error(`quoteSummary failed (HTTP ${lastStatus || 'network'})`);
+    }
+  }
+  throw new Error('quoteSummary unauthorized after crumb refresh');
+}
+
+async function handleFundamentals(url, res) {
+  const symbol = sanitizeSymbol(url.searchParams.get('symbol'));
+  if (!symbol) return sendJson(res, 400, { error: 'Missing or invalid symbol parameter.' });
+
+  const forceRefresh = url.searchParams.get('refresh') === '1';
+  const cacheKey = `fundamentals:${symbol}`;
+  if (!forceRefresh) {
+    const cached = getCache(cacheKey);
+    if (cached) return sendJson(res, 200, { ...cached, cached: true });
+  }
+
+  const enc = encodeURIComponent(symbol);
+  const nowSec = Math.floor(Date.now() / 1000) + 86400 * 30;
+  const period1 = Math.floor(Date.now() / 1000) - 5 * 365 * 86400;
+  const tsTypes = FUNDAMENTAL_TS_TYPES.join(',');
+
+  const [qsRes, tsRes] = await Promise.allSettled([
+    fetchQuoteSummary(symbol),
+    fetchJsonWithFailover([
+      `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
+      `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
+    ]),
+  ]);
+
+  const quoteSummaryJson = qsRes.status === 'fulfilled' ? qsRes.value : null;
+  const timeseriesJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
+
+  if (!quoteSummaryJson && !timeseriesJson) {
+    const errMsg =
+      qsRes.status === 'rejected'
+        ? qsRes.reason?.message
+        : tsRes.status === 'rejected'
+          ? tsRes.reason?.message
+          : `Failed to load fundamentals for ${symbol}`;
+    return sendJson(res, 502, { error: errMsg, symbol });
+  }
+
+  let searchJson = null;
+  if (!quoteSummaryJson) {
+    try {
+      searchJson = await fetchJsonWithFailover([
+        `https://query1.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=5&newsCount=0`,
+        `https://query2.finance.yahoo.com/v1/finance/search?q=${enc}&quotesCount=5&newsCount=0`,
+      ]);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const isFull = Boolean(quoteSummaryJson);
+  const payload = normalizeYahooFundamentals({
+    symbol,
+    quoteSummaryJson,
+    timeseriesJson,
+    searchJson,
+    coverage: isFull ? 'full' : 'partial',
+    source: 'Yahoo Finance',
+    missingNote: isFull
+      ? null
+      : 'Full company profile and analyst targets were temporarily unavailable; showing financial statements.',
+  });
+
+  setCache(cacheKey, payload, 1_800_000);
+  return sendJson(res, 200, payload);
+}
+
 export function createMarketDataMiddleware() {
   return async (req, res, next) => {
     try {
@@ -336,6 +493,7 @@ export function createMarketDataMiddleware() {
       if (url.pathname === '/api/search') return await handleSearch(url, res);
       if (url.pathname === '/api/trending') return await handleTrending(res);
       if (url.pathname === '/api/quotes') return await handleQuotes(url, res);
+      if (url.pathname === '/api/fundamentals') return await handleFundamentals(url, res);
       if (url.pathname === '/api/health') {
         return sendJson(res, 200, { ok: true, cacheEntries: cache.size, time: Date.now() });
       }

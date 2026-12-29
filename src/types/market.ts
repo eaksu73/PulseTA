@@ -279,3 +279,145 @@ export interface PeriodPerformance {
   volatilityPct: number | null;
   avgVolume: number;
 }
+
+export interface CompanyOfficer {
+  name: string;
+  title: string;
+  age: number | null;
+  totalPay: number | null;
+  exercisedValue: number | null;
+}
+
+export interface CompanyProfile {
+  symbol: string;
+  name: string;
+  shortName: string;
+  instrumentType: string;
+  exchange: string;
+  currency: string;
+  sector: string | null;
+  industry: string | null;
+  website: string | null;
+  summary: string | null;
+  address: string | null;
+  city: string | null;
+  state: string | null;
+  country: string | null;
+  phone: string | null;
+  fullTimeEmployees: number | null;
+  ceo: string | null;
+  officers: CompanyOfficer[];
+  category: string | null; // ETF/Mutual fund category
+  fundFamily: string | null;
+}
+
+export interface KeyMetrics {
+  marketCap: number | null;
+  enterpriseValue: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  pegRatio: number | null;
+  priceToBook: number | null;
+  priceToSales: number | null;
+  evToRevenue: number | null;
+  evToEbitda: number | null;
+  trailingEps: number | null;
+  forwardEps: number | null;
+  bookValue: number | null;
+  dividendRate: number | null;
+  dividendYield: number | null; // decimal (e.g. 0.0052 = 0.52%)
+  payoutRatio: number | null; // decimal
+  exDividendDate: number | null; // unix sec
+  beta: number | null;
+  sharesOutstanding: number | null;
+  shortPercentOfFloat: number | null; // decimal
+  totalRevenue: number | null;
+  revenueGrowth: number | null; // decimal
+  earningsGrowth: number | null; // decimal
+  grossMargin: number | null; // decimal
+  operatingMargin: number | null; // decimal
+  profitMargin: number | null; // decimal
+  returnOnEquity: number | null; // decimal
+  returnOnAssets: number | null; // decimal
+  debtToEquity: number | null; // ratio (e.g. 0.71 = 71%)
+  currentRatio: number | null;
+  quickRatio: number | null;
+  totalCash: number | null;
+  totalDebt: number | null;
+  operatingCashflow: number | null;
+  freeCashflow: number | null;
+  nextEarningsDate: number | null; // unix sec
+  // Fund-specific optional fields
+  totalAssets: number | null;
+  expenseRatio: number | null; // decimal
+  ytdReturn: number | null; // decimal
+  threeYearAvgReturn: number | null; // decimal
+}
+
+export interface AnalystConsensus {
+  recommendationKey: string | null;
+  numberOfAnalysts: number | null;
+  targetCurrent: number | null;
+  targetLow: number | null;
+  targetMean: number | null;
+  targetMedian: number | null;
+  targetHigh: number | null;
+  strongBuy: number;
+  buy: number;
+  hold: number;
+  sell: number;
+  strongSell: number;
+}
+
+export interface FinancialPeriod {
+  asOfDate: string; // YYYY-MM-DD
+  periodLabel: string; // e.g. FY26 or Q3 '26
+  periodType: 'annual' | 'quarterly';
+  currency: string;
+  // Income statement
+  revenue: number | null;
+  grossProfit: number | null;
+  operatingIncome: number | null;
+  ebit: number | null;
+  ebitda: number | null;
+  netIncome: number | null;
+  researchAndDevelopment: number | null;
+  interestExpense: number | null;
+  taxProvision: number | null;
+  shares: number | null;
+  eps: number | null; // derived when not reported
+  // Balance sheet
+  totalAssets: number | null;
+  currentAssets: number | null;
+  totalLiabilities: number | null;
+  currentLiabilities: number | null;
+  stockholdersEquity: number | null;
+  totalDebt: number | null;
+  netDebt: number | null;
+  cashAndShortTerm: number | null;
+  cash: number | null;
+  workingCapital: number | null;
+  // Cash flow
+  operatingCashFlow: number | null;
+  capitalExpenditure: number | null;
+  freeCashFlow: number | null;
+}
+
+export interface FinancialStatements {
+  currency: string;
+  annual: FinancialPeriod[];
+  quarterly: FinancialPeriod[];
+}
+
+export interface FundamentalsPayload {
+  symbol: string;
+  source: string;
+  coverage: 'full' | 'partial';
+  missingNote: string | null;
+  fetchedAt: number;
+  cached: boolean;
+  profile: CompanyProfile;
+  metrics: KeyMetrics;
+  analyst: AnalystConsensus | null;
+  statements: FinancialStatements;
+}

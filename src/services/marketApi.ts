@@ -1,7 +1,8 @@
-import type { Bar, ChartPayload, MiniQuote, SearchResult } from '../types/market';
+import type { Bar, ChartPayload, FundamentalsPayload, MiniQuote, QuoteMeta, SearchResult } from '../types/market';
 import {
   fetchChartDataBrowser,
   fetchChartWindowBrowser,
+  fetchFundamentalsBrowser,
   fetchMiniQuotesBrowser,
   fetchTrendingSymbolsBrowser,
   searchSymbolsBrowser,
@@ -131,6 +132,24 @@ export async function fetchMiniQuotes(symbols: string[]): Promise<MiniQuote[]> {
   if (!res.ok) return [];
   const data = await res.json();
   return (data?.quotes || []) as MiniQuote[];
+}
+
+export async function fetchFundamentals(
+  symbol: string,
+  metaFallback?: Partial<QuoteMeta> | null,
+  refresh = false,
+): Promise<FundamentalsPayload> {
+  if (IS_SINGLE_FILE) {
+    return fetchFundamentalsBrowser(symbol, metaFallback, refresh);
+  }
+  const params = new URLSearchParams({ symbol });
+  if (refresh) params.set('refresh', '1');
+  const res = await fetch(`/api/fundamentals?${params.toString()}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `Failed to load company info (${res.status})`);
+  }
+  return data as FundamentalsPayload;
 }
 
 /**

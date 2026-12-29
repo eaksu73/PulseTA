@@ -100,6 +100,57 @@ export function currencySymbol(currency: string): string {
   }
 }
 
+export function formatCompactMoney(
+  value: number | null | undefined,
+  currency = 'USD',
+  decimals = 2,
+): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const sign = value < 0 ? '−' : '';
+  const sym = currencySymbol(currency);
+  const abs = Math.abs(value);
+  if (abs >= 1e12) return `${sign}${sym}${(abs / 1e12).toFixed(decimals)}T`;
+  if (abs >= 1e9) return `${sign}${sym}${(abs / 1e9).toFixed(decimals)}B`;
+  if (abs >= 1e6) return `${sign}${sym}${(abs / 1e6).toFixed(decimals)}M`;
+  if (abs >= 1e3) return `${sign}${sym}${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}${sym}${abs.toFixed(abs < 10 ? 2 : 0)}`;
+}
+
+export function formatRatio(value: number | null | undefined, suffix = '', decimals = 2): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return `${value.toFixed(decimals)}${suffix}`;
+}
+
+export function formatMarginPct(value: number | null | undefined, decimals = 1, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const pct = value * 100;
+  const sign = signed && pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(decimals)}%`;
+}
+
+export function exportStatementToCsv(
+  symbol: string,
+  statement: string,
+  periodType: 'annual' | 'quarterly',
+  rows: { label: string; values: (number | null)[] }[],
+  periodLabels: string[],
+): void {
+  const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  const header = ['Metric', ...periodLabels].map(esc).join(',') + '\n';
+  const body = rows
+    .map((r) => [esc(r.label), ...r.values.map((v) => (v == null || !Number.isFinite(v) ? '' : String(v)))].join(','))
+    .join('\n');
+  const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${symbol.replace(/[^A-Z0-9._-]/gi, '_')}_${statement}_${periodType}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function exportBarsToCsv(symbol: string, range: string, interval: string, bars: Bar[]): void {
   const header = 'Date,Open,High,Low,Close,AdjClose,Volume\n';
   const rows = bars
