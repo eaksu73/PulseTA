@@ -444,11 +444,93 @@ function growthRatio(curr, prev) {
   return (curr - prev) / Math.abs(prev);
 }
 
+export function classifyAnalystGrade(rawGrade) {
+  const g = String(rawGrade || '').trim().toLowerCase();
+  if (!g) return 'unknown';
+  if (
+    /\b(strong\s*buy|outperform|overweight|buy|positive|accumulate|market\s*outperform|sector\s*outperform|top\s*pick|long[\s-]*term\s*buy|add)\b/.test(g)
+  ) {
+    return 'buy';
+  }
+  if (
+    /\b(strong\s*sell|underperform|underweight|sell|negative|reduce|market\s*underperform|sector\s*underperform)\b/.test(g)
+  ) {
+    return 'sell';
+  }
+  if (
+    /\b(hold|neutral|equal[\s-]*weight|in[\s-]*line|market\s*perform|sector\s*perform|peer\s*perform|perform|mixed)\b/.test(g)
+  ) {
+    return 'hold';
+  }
+  return 'unknown';
+}
+
+function periodSortKey(period) {
+  const p = String(period || '').toLowerCase();
+  if (p === '0m') return 0;
+  const m = /^(-?\d+)m$/.exec(p);
+  return m ? Number(m[1]) : -99;
+}
+
+function parseInsightsResearch(insightsJson, symbol, companyName) {
+  const raw = insightsJson?.finance?.result;
+  const res = Array.isArray(raw) ? raw[0] : raw;
+  if (!res || typeof res !== 'object') return null;
+
+  const valObj = res.instrumentInfo?.valuation;
+  const valDesc = cleanStr(valObj?.description);
+  const valuation = valDesc
+    ? {
+        description: valDesc,
+        provider: cleanStr(valObj?.provider) || 'Trading Central',
+      }
+    : null;
+
+  const reports = Array.isArray(res.reports) ? res.reports : [];
+  const symUpper = sanitizeSymbol(symbol);
+  const firstWord = String(companyName || '')
+    .replace(/\b(inc|corp|corporation|ltd|limited|llc|plc|nv|sa|se|oyj|ag|co|holdings?|group|the)\b\.?/gi, '')
+    .trim()
+    .split(/\s+/)[0]
+    ?.toLowerCase();
+
+  let picked = reports.find((r) => {
+    const title = String(r?.title || r?.reportTitle || '');
+    const summary = cleanStr(r?.summary || r?.reportTitle);
+    if (!summary) return false;
+    return /analyst report/i.test(title) && (
+      title.toUpperCase().includes(symUpper) ||
+      (firstWord && firstWord.length >= 3 && title.toLowerCase().includes(firstWord))
+    );
+  });
+  if (!picked) {
+    picked = reports.find((r) => {
+      const title = String(r?.title || r?.reportTitle || '');
+      return cleanStr(r?.summary) && /analyst report/i.test(title);
+    });
+  }
+  if (!picked) {
+    picked = reports.find((r) => cleanStr(r?.summary));
+  }
+
+  const argusReport = picked
+    ? {
+        title: cleanStr(picked.title || picked.reportTitle) || 'Research Report',
+        summary: cleanStr(picked.summary) || '',
+        publishedOn: cleanStr(picked.publishedOn || picked.reportDate),
+      }
+    : null;
+
+  if (!valuation && !argusReport) return null;
+  return { valuation, argusReport };
+}
+
 export function normalizeYahooFundamentals({
   symbol,
   quoteSummaryJson = null,
   timeseriesJson = null,
   searchJson = null,
+  insightsJson = null,
   metaFallback = null,
   coverage = 'full',
   source = 'Yahoo Finance',
@@ -650,28 +732,99 @@ export function normalizeYahooFundamentals({
     threeYearAvgReturn: rawNum(ks?.threeYearAverageReturn),
   };
 
-  const hasAnalyst =
-    fd &&
-    (rawNum(fd.targetMeanPrice) != null ||
-      cleanStr(fd.recommendationKey) != null ||
-      (rt && (rawNum(rt.strongBuy) || rawNum(rt.buy) || rawNum(rt.hold) || rawNum(rt.sell) || rawNum(rt.strongSell))));
+  const trendList = Array.isArray(qs?.recommendationTrend?.trend)
+    ? qs.recommendationTrend.trend
+    : [];
+  const trend = trendList
+    .filter((t) => t && typeof t === 'object')
+    .map((t) => ({
+      period: cleanStr(t.period) || '0m',
+      strongBuy: Math.round(rawNum(t.strongBuy) ?? 0),
+      buy: Math.round(rawNum(t.buy) ?? 0),
+      hold: Math.round(rawNum(t.hold) ?? 0),
+      sell: Math.round(rawNum(t.sell) ?? 0),
+      strongSell: Math.round(rawNum(t.strongSell) ?? 0),
+    }))
+    .sort((a, b) => periodSortKey(a.period) - periodSortKey(b.period));
 
-  const analyst = hasAnalyst
-    ? {
-        recommendationKey: cleanStr(fd?.recommendationKey),
-        numberOfAnalysts: rawNum(fd?.numberOfAnalystOpinions),
-        targetCurrent: price,
-        targetLow: rawNum(fd?.targetLowPrice),
-        targetMean: rawNum(fd?.targetMeanPrice),
-        targetMedian: rawNum(fd?.targetMedianPrice),
-        targetHigh: rawNum(fd?.targetHighPrice),
-        strongBuy: Math.round(rawNum(rt?.strongBuy) ?? 0),
-        buy: Math.round(rawNum(rt?.buy) ?? 0),
-        hold: Math.round(rawNum(rt?.hold) ?? 0),
-        sell: Math.round(rawNum(rt?.sell) ?? 0),
-        strongSell: Math.round(rawNum(rt?.strongSell) ?? 0),
-      }
-    : null;
+  const latestTrend = trend.find((t) => t.period === '0m') || trend[trend.length - 1] || null;
+  const strongBuy = latestTrend?.strongBuy ?? Math.round(rawNum(rt?.strongBuy) ?? 0);
+  const buy = latestTrend?.buy ?? Math.round(rawNum(rt?.buy) ?? 0);
+  const hold = latestTrend?.hold ?? Math.round(rawNum(rt?.hold) ?? 0);
+  const sell = latestTrend?.sell ?? Math.round(rawNum(rt?.sell) ?? 0);
+  const strongSell = latestTrend?.strongSell ?? Math.round(rawNum(rt?.strongSell) ?? 0);
+  const totalRatings = strongBuy + buy + hold + sell + strongSell;
+
+  const rawRecKey = cleanStr(fd?.recommendationKey);
+  let recommendationKey = rawRecKey && rawRecKey.toLowerCase() !== 'none' ? rawRecKey.toLowerCase() : null;
+  let recommendationMean = rawNum(fd?.recommendationMean);
+  if (recommendationMean == null && totalRatings > 0) {
+    recommendationMean = Number(
+      ((1 * strongBuy + 2 * buy + 3 * hold + 4 * sell + 5 * strongSell) / totalRatings).toFixed(2),
+    );
+  }
+  if (!recommendationKey && recommendationMean != null) {
+    if (recommendationMean <= 1.5) recommendationKey = 'strong_buy';
+    else if (recommendationMean <= 2.5) recommendationKey = 'buy';
+    else if (recommendationMean <= 3.5) recommendationKey = 'hold';
+    else if (recommendationMean <= 4.5) recommendationKey = 'sell';
+    else recommendationKey = 'strong_sell';
+  }
+
+  const numberOfAnalysts = rawNum(fd?.numberOfAnalystOpinions) ?? (totalRatings > 0 ? totalRatings : null);
+
+  const histList = Array.isArray(qs?.upgradeDowngradeHistory?.history)
+    ? qs.upgradeDowngradeHistory.history
+    : [];
+  const actions = histList
+    .filter((h) => h && cleanStr(h.firm) && rawNum(h.epochGradeDate) != null)
+    .map((h) => {
+      const toGrade = cleanStr(h.toGrade);
+      const fromGrade = cleanStr(h.fromGrade);
+      const priorPt = rawNum(h.priorPriceTarget);
+      const currPt = rawNum(h.currentPriceTarget);
+      return {
+        firm: cleanStr(h.firm) || '',
+        date: Math.floor(rawNum(h.epochGradeDate) ?? 0),
+        action: cleanStr(h.action) || 'main',
+        fromGrade,
+        toGrade,
+        sentiment: classifyAnalystGrade(toGrade || fromGrade),
+        priorTarget: priorPt != null && priorPt > 0 ? priorPt : null,
+        currentTarget: currPt != null && currPt > 0 ? currPt : null,
+        targetAction: cleanStr(h.priceTargetAction),
+      };
+    })
+    .sort((a, b) => b.date - a.date)
+    .slice(0, 40);
+
+  const research = parseInsightsResearch(insightsJson, profile.symbol, profile.name);
+
+  const hasConsensusOrTargets =
+    Boolean(fd) &&
+    (rawNum(fd.targetMeanPrice) != null || recommendationKey != null || totalRatings > 0);
+
+  const analyst =
+    hasConsensusOrTargets || trend.length > 0 || actions.length > 0 || research != null
+      ? {
+          recommendationKey,
+          recommendationMean,
+          numberOfAnalysts,
+          targetCurrent: price,
+          targetLow: rawNum(fd?.targetLowPrice),
+          targetMean: rawNum(fd?.targetMeanPrice),
+          targetMedian: rawNum(fd?.targetMedianPrice),
+          targetHigh: rawNum(fd?.targetHighPrice),
+          strongBuy,
+          buy,
+          hold,
+          sell,
+          strongSell,
+          trend,
+          actions,
+          research,
+        }
+      : null;
 
   return {
     symbol: profile.symbol,

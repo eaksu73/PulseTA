@@ -377,7 +377,8 @@ async function getYahooCrumbSession(force = false) {
 }
 
 async function fetchQuoteSummary(symbol) {
-  const modules = 'assetProfile,summaryDetail,financialData,defaultKeyStatistics,price,calendarEvents,recommendationTrend';
+  const modules =
+    'assetProfile,summaryDetail,financialData,defaultKeyStatistics,price,calendarEvents,recommendationTrend,upgradeDowngradeHistory';
   const enc = encodeURIComponent(symbol);
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -432,16 +433,21 @@ async function handleFundamentals(url, res) {
   const period1 = Math.floor(Date.now() / 1000) - 5 * 365 * 86400;
   const tsTypes = FUNDAMENTAL_TS_TYPES.join(',');
 
-  const [qsRes, tsRes] = await Promise.allSettled([
+  const [qsRes, tsRes, insRes] = await Promise.allSettled([
     fetchQuoteSummary(symbol),
     fetchJsonWithFailover([
       `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
       `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
     ]),
+    fetchJsonWithFailover([
+      `https://query1.finance.yahoo.com/ws/insights/v1/finance/insights?symbol=${enc}`,
+      `https://query2.finance.yahoo.com/ws/insights/v1/finance/insights?symbol=${enc}`,
+    ]),
   ]);
 
   const quoteSummaryJson = qsRes.status === 'fulfilled' ? qsRes.value : null;
   const timeseriesJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
+  const insightsJson = insRes.status === 'fulfilled' ? insRes.value : null;
 
   if (!quoteSummaryJson && !timeseriesJson) {
     const errMsg =
@@ -471,6 +477,7 @@ async function handleFundamentals(url, res) {
     quoteSummaryJson,
     timeseriesJson,
     searchJson,
+    insightsJson,
     coverage: isFull ? 'full' : 'partial',
     source: 'Yahoo Finance',
     missingNote: isFull

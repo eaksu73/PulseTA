@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, ExternalLink, Users, X } from 'lucide-react';
 import type { FundamentalsPayload } from '../types/market';
-import { exportStatementToCsv, formatCompactMoney, formatPercent } from '../utils/format';
+import {
+  exportAnalystActionsToCsv,
+  exportStatementToCsv,
+  formatCompactMoney,
+  formatPercent,
+} from '../utils/format';
+import { AnalystsView } from './AnalystsView';
 import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
@@ -12,20 +18,24 @@ import {
   type StatementTabId,
 } from './financialsHelpers';
 
+export type FinancialsModalTabId = StatementTabId | 'analysts' | 'profile';
+
 interface FinancialsModalProps {
   open: boolean;
   fundamentals: FundamentalsPayload | null;
-  initialTab?: StatementTabId | 'profile';
+  currentPrice?: number | null;
+  initialTab?: FinancialsModalTabId;
   onClose: () => void;
 }
 
 export function FinancialsModal({
   open,
   fundamentals,
+  currentPrice = null,
   initialTab = 'income',
   onClose,
 }: FinancialsModalProps) {
-  const [tab, setTab] = useState<StatementTabId | 'profile'>(initialTab);
+  const [tab, setTab] = useState<FinancialsModalTabId>(initialTab);
   const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>('annual');
 
   useEffect(() => {
@@ -43,9 +53,12 @@ export function FinancialsModal({
 
   if (!open || !fundamentals) return null;
 
-  const { profile, statements } = fundamentals;
+  const { profile, statements, analyst } = fundamentals;
   const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
-  const isStatement = tab !== 'profile';
+  const isStatement = tab !== 'profile' && tab !== 'analysts';
+  const canExport =
+    (isStatement && periods.length > 0) ||
+    (tab === 'analysts' && (analyst?.actions?.length ?? 0) > 0);
   const rows = isStatement
     ? STATEMENT_ROWS[tab].filter((row) =>
         periods.some((p) => {
@@ -56,6 +69,12 @@ export function FinancialsModal({
     : [];
 
   const handleExport = () => {
+    if (tab === 'analysts') {
+      if (analyst?.actions?.length) {
+        exportAnalystActionsToCsv(profile.symbol, analyst.actions, profile.currency || statements.currency);
+      }
+      return;
+    }
     if (!isStatement || !periods.length) return;
     exportStatementToCsv(
       profile.symbol,
@@ -98,7 +117,7 @@ export function FinancialsModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isStatement && periods.length > 0 && (
+            {canExport && (
               <button
                 type="button"
                 onClick={handleExport}
@@ -127,6 +146,7 @@ export function FinancialsModal({
                 { id: 'income', label: 'Income Statement' },
                 { id: 'balance', label: 'Balance Sheet' },
                 { id: 'cashflow', label: 'Cash Flow' },
+                { id: 'analysts', label: 'Analysts' },
                 { id: 'profile', label: 'Profile & Officers' },
               ] as const
             ).map((t) => (
@@ -258,6 +278,17 @@ export function FinancialsModal({
                 Source: {fundamentals.source} · {fundamentals.coverage === 'full' ? 'Full coverage' : 'Standalone proxy'}
               </div>
             </>
+          ) : tab === 'analysts' ? (
+            <AnalystsView
+              mode="modal"
+              symbol={profile.symbol}
+              sector={profile.sector}
+              currency={profile.currency || statements.currency}
+              currentPrice={currentPrice}
+              analyst={analyst}
+              coverage={fundamentals.coverage}
+              instrumentType={profile.instrumentType}
+            />
           ) : (
             <div className="space-y-4">
               {profile.summary && (

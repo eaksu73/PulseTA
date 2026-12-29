@@ -796,4 +796,28 @@ export const FUNDAMENTALS_EDUCATION: Record<string, EducationEntry> = {
     what: 'Year-over-year percentage change in net income or EPS.',
     howToRead: 'Faster earnings growth than revenue growth indicates operating leverage and expanding margins.',
   },
+  analystConsensus: {
+    title: 'Wall Street Consensus',
+    badge: 'Analysts',
+    what: 'Aggregated Buy, Hold, and Sell recommendations from covering sell-side equity research firms.',
+    howToRead: 'Compare analyst sentiment alongside technicals: strong alignment boosts conviction, while divergence can highlight contrarian setups or lagging upgrades.',
+  },
+  analystScore: {
+    title: 'Consensus Score (1–5)',
+    badge: 'Analysts',
+    what: 'Weighted mean rating where 1.0 = Strong Buy, 2.0 = Buy, 3.0 = Hold, 4.0 = Sell, and 5.0 = Strong Sell.',
+    howToRead: 'Lower scores are more bullish (1.0–1.5 Strong Buy, 1.5–2.5 Buy, 2.5–3.5 Hold, 3.5+ Sell). Derived from rating distribution when Yahoo omits a direct mean.',
+  },
+  priceTarget: {
+    title: '12-Month Price Target',
+    badge: 'Analysts',
+    what: 'Low, average (mean), and high 12-month share price forecasts issued by covering analysts.',
+    howToRead: 'Wide spreads between low and high targets signal uncertainty; compare implied upside vs. your own valuation and risk tolerance.',
+  },
+  tradingCentralValuation: {
+    title: 'Trading Central Valuation',
+    badge: 'Independent',
+    what: 'Independent quantitative fair-value assessment comparing the current price against historical multiples and fundamentals.',
+    howToRead: 'Labels stock as Undervalued, Fair Value, or Overvalued. Works alongside sell-side ratings as a quick sanity check.',
+  },
 };

@@ -35,10 +35,14 @@ All indicators support parameter editing, custom colors, and quick presets (**Tr
 | **Volatility** | 5 | ATR, Historical Volatility (HV), Bollinger Band Width (BBW), Bollinger %B (%B), Ulcer Index (UI) |
 
 ### Analysis Drawer
-- **Summary:** Stationary `2Y` daily **Technical Consensus** gauge aggregating 10 oscillators and 14 moving averages so ratings remain consistent when switching chart timeframes or panning.
+- **Summary:** Stationary `2Y` daily **Technical Consensus** gauge aggregating 10 oscillators and 14 moving averages so ratings remain consistent when switching chart timeframes or panning. For equities, pairs directly with a **Wall Street Sentiment** comparison card (Buy/Hold/Sell counts, `1.0–5.0` consensus score, mean price target & upside %, top covering firms, Trading Central valuation, and `Full Analyst View →` shortcut).
 - **Signals:** Automated **Support & Resistance Zones**, **Pivot Points** (Standard, Fibonacci, Camarilla, Woodie), and **Candlestick Pattern** detection with click-to-focus on the chart.
 - **Stats:** **52-Week Range** bar plus 12 risk/return metrics: `Period Return`, `Ann. Return`, `Ann. Volatility`, `Max Drawdown`, `Sharpe (est.)`, `Green Bars`, `Best Bar`, `Worst Bar`, `Avg Volume`, `Rel. Volume`, `ATR (14) %`, and `Bars Analyzed`.
-- **Info (Company Information & Financials):** Lazy-loaded when opened — shows **Overview** (company bio, sector/industry, CEO, employees, upcoming earnings & ex-dividend dates, valuation & key metrics grid, profitability/growth bars, cash vs. debt health bar, analyst consensus & price target range) and **Financials** (annual/quarterly Income Statement, Balance Sheet, and Cash Flow with interactive SVG grouped bar charts and compact sticky-column tables). Includes an expandable **`FinancialsModal`** (full-width on desktop, sheet on mobile) with `YoY`/`QoQ` % changes, **Profile & Officers** tab, and CSV export. Gracefully adapts for ETFs/funds and non-equity instruments (indices, crypto, forex).
+- **Info (Company Information, Analysts & Financials):** Organized into three sub-tabs:
+  - **Overview:** Company bio, sector/industry, CEO, employees, upcoming earnings & ex-dividend dates, valuation & key metrics grid, profitability/growth bars, cash vs. debt health bar, and analyst consensus & price target range.
+  - **Analysts:** Wall Street consensus score & **4-Month Consensus Trend** stacked SVG chart, **Independent Research** (**Trading Central** valuation + **Argus Research** ticker report excerpt), filterable firm-by-firm ratings (`By Firm` / `Actions`, `All / Buy / Hold / Sell / Major Banks`) linked to official firm research pages (42 institutions), **Top-Ranked Analysts** directory (10 notable analysts with firm, sector, and TipRanks profile links), and 9 per-ticker global analyst platform deep links (`Yahoo Analysis`, `TradingView`, `TipRanks`, `Stock Analysis`, `Seeking Alpha`, `MarketWatch`, `Zacks`, `Finviz`, `WSJ`).
+  - **Financials:** Annual/quarterly Income Statement, Balance Sheet, and Cash Flow with interactive SVG grouped bar charts and compact sticky-column tables.
+  - Includes an expandable **`FinancialsModal`** (full-width on desktop, sheet on mobile) covering **Income Statement**, **Balance Sheet**, **Cash Flow**, **Analysts**, and **Profile & Officers** with `YoY`/`QoQ` % changes and CSV export. Gracefully adapts for ETFs/funds and non-equity instruments (indices, crypto, forex).
 - **Watchlist:** Live mini-quotes with sparklines, saved in `localStorage`.
 
 ### Performance & Range Analysis
@@ -98,7 +102,7 @@ npm run build:single
 ```
 - **Zero backend, static & `file://` ready:** Serve `dist-single/pulseta.html` from any static HTTP server or open it directly via `file://`. Google Fonts `<link>` tags are preserved; all `localStorage` and `sessionStorage` writes are guarded for restricted contexts.
 - **Public CORS proxy failover:** Live Yahoo Finance requests route through `proxy.cors.dev` → `api.allorigins.win/raw` → `api.codetabs.com` with sticky routing, `60s` cooldowns on failures (`401`/`403`/`429`/`5xx`/network/invalid JSON), and JSON shape validation.
-- **Company financials in standalone mode:** Fetches crumb-free Yahoo `fundamentals-timeseries` + `v1/finance/search` through the proxy chain to render full annual/quarterly statements and derived valuation/profitability ratios, and enriches company/fund bios directly from Wikipedia’s CORS-enabled API (`origin=*`, zero proxy). Fields requiring an authenticated Yahoo `quoteSummary` session (executives, next earnings date, and analyst targets) remain server-mode only.
+- **Company financials & insights in standalone mode:** Fetches crumb-free Yahoo `fundamentals-timeseries` + `v1/finance/search` + `ws/insights/v1` through the proxy chain to render full annual/quarterly statements, derived valuation/profitability ratios, **Trading Central** fair-value valuation, **Argus Research** report excerpts, and global analyst platform deep links, while enriching company/fund bios directly from Wikipedia’s CORS-enabled API (`origin=*`, zero proxy). Fields requiring an authenticated Yahoo `quoteSummary` session (individual firm-by-firm rating history, 4-month consensus trend, executives, next earnings date, and analyst price targets) remain server-mode only.
 - **Rate-limit friendly caching:** Uses memory + `sessionStorage` TTL caching, reuses active bars for `Technical Consensus` when on `2Y`/`1D`, and lazily loads Watchlist mini-quotes, Yahoo trending tickers, and Company Info only when opened.
 - **Optional override:** Pass `?proxy=<encodedBaseUrl>` in the URL to prepend a custom CORS proxy URL.
 
@@ -147,11 +151,14 @@ src/
     IndicatorPane.tsx      # Synchronized sub-pane charts with collision-safe axis ticks
     IndicatorsModal.tsx    # Catalog modal with search & trend/momentum/volatility presets
     IndicatorSettingsModal.tsx # Per-indicator parameter & color editor
-    AnalysisDrawer.tsx     # Summary, Signals, Stats, Info & Watchlist tabs (docked/overlay/inline)
-    CompanyPanel.tsx       # Company overview, key metrics, analyst targets & compact financials
-    FinancialsModal.tsx    # Full-view financial statements, SVG charts, officers & CSV export
+    AnalysisDrawer.tsx     # Summary (+ Wall Street card), Signals, Stats, Info & Watchlist tabs
+    CompanyPanel.tsx       # Company overview, Analysts & Financials sub-tabs
+    AnalystsView.tsx       # Wall Street consensus, 4M trend, firm ratings, notable analysts & links
+    FinancialsModal.tsx    # Full-view statements, Analysts table, officers & CSV export
     financialsHelpers.tsx  # Shared statement definitions & pure inline SVG grouped bar chart
     InfoTooltip.tsx        # Adaptive desktop popover / mobile educational bottom sheet
+  data/
+    analystDirectory.ts    # 42 global research firms, 10 notable analysts & platform deep links
   services/
     yahooCore.mjs          # Shared pure Yahoo chart/search/trending/fundamentals normalizers
     yahooCore.d.mts        # TypeScript declarations for yahooCore.mjs

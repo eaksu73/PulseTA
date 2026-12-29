@@ -202,6 +202,9 @@ const isTimeseriesPayload = (json: unknown): boolean =>
   json !== null &&
   Array.isArray((json as { timeseries?: { result?: unknown } }).timeseries?.result);
 
+const isInsightsPayload = (json: unknown): boolean =>
+  typeof json === 'object' && json !== null && 'finance' in json;
+
 export async function fetchChartDataBrowser(
   rawSymbol: string,
   rawRange: string,
@@ -505,7 +508,7 @@ export async function fetchFundamentalsBrowser(
   const period1 = Math.floor(Date.now() / 1000) - 5 * 365 * 86400;
   const tsTypes = FUNDAMENTAL_TS_TYPES.join(',');
 
-  const [tsRes, searchRes] = await Promise.allSettled([
+  const [tsRes, searchRes, insRes] = await Promise.allSettled([
     fetchJsonViaProxies(
       [
         `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${enc}?type=${tsTypes}&period1=${period1}&period2=${nowSec}`,
@@ -520,12 +523,20 @@ export async function fetchFundamentalsBrowser(
       ],
       isSearchPayload,
     ),
+    fetchJsonViaProxies(
+      [
+        `https://query1.finance.yahoo.com/ws/insights/v1/finance/insights?symbol=${enc}`,
+        `https://query2.finance.yahoo.com/ws/insights/v1/finance/insights?symbol=${enc}`,
+      ],
+      isInsightsPayload,
+    ),
   ]);
 
   const timeseriesJson = tsRes.status === 'fulfilled' ? tsRes.value : null;
   const searchJson = searchRes.status === 'fulfilled' ? searchRes.value : null;
+  const insightsJson = insRes.status === 'fulfilled' ? insRes.value : null;
 
-  if (!timeseriesJson && !searchJson) {
+  if (!timeseriesJson && !searchJson && !insightsJson) {
     throw new Error(`Unable to fetch fundamentals for ${symbol} via standalone CORS proxies.`);
   }
 
@@ -533,6 +544,7 @@ export async function fetchFundamentalsBrowser(
     symbol,
     timeseriesJson,
     searchJson,
+    insightsJson,
     metaFallback,
     coverage: 'partial',
     source: 'Yahoo Finance (Standalone)',
@@ -554,9 +566,16 @@ export async function fetchFundamentalsBrowser(
     }
   }
 
-  payload.missingNote = payload.profile.summary
-    ? 'Bio via Wikipedia · Statements via standalone proxy. Executives, earnings date, and analyst targets require server mode.'
-    : 'Financial statements & derived ratios via standalone proxy. Full company bio, executives, earnings date, and analyst targets require server mode.';
+  if (payload.profile.summary && insightsJson) {
+    payload.missingNote =
+      'Bio via Wikipedia · Statements & valuation via standalone proxy. Individual Wall Street firm ratings, executives, and earnings dates require server mode.';
+  } else if (payload.profile.summary) {
+    payload.missingNote =
+      'Bio via Wikipedia · Statements via standalone proxy. Executives, earnings date, and analyst targets require server mode.';
+  } else {
+    payload.missingNote =
+      'Financial statements & derived ratios via standalone proxy. Full company bio, executives, earnings date, and analyst targets require server mode.';
+  }
 
   setCache(cacheKey, payload, 1_800_000);
   return payload;

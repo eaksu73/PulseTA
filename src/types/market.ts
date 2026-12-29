@@ -356,8 +356,37 @@ export interface KeyMetrics {
   threeYearAvgReturn: number | null; // decimal
 }
 
+export type AnalystSentiment = 'buy' | 'hold' | 'sell' | 'unknown';
+
+export interface AnalystTrendPoint {
+  period: string; // e.g. '-3m', '-2m', '-1m', '0m'
+  strongBuy: number;
+  buy: number;
+  hold: number;
+  sell: number;
+  strongSell: number;
+}
+
+export interface AnalystFirmAction {
+  firm: string;
+  date: number; // Unix seconds
+  action: string; // e.g. 'up', 'down', 'main', 'init', 'reit'
+  fromGrade: string | null;
+  toGrade: string | null;
+  sentiment: AnalystSentiment;
+  priorTarget: number | null;
+  currentTarget: number | null;
+  targetAction: string | null; // e.g. 'Raises', 'Lowers', 'Maintains', 'Announces'
+}
+
+export interface IndependentResearch {
+  valuation: { description: string; provider: string } | null;
+  argusReport: { title: string; summary: string; publishedOn: string | null } | null;
+}
+
 export interface AnalystConsensus {
   recommendationKey: string | null;
+  recommendationMean: number | null; // 1.0 Strong Buy -> 5.0 Strong Sell
   numberOfAnalysts: number | null;
   targetCurrent: number | null;
   targetLow: number | null;
@@ -369,6 +398,9 @@ export interface AnalystConsensus {
   hold: number;
   sell: number;
   strongSell: number;
+  trend: AnalystTrendPoint[];
+  actions: AnalystFirmAction[];
+  research: IndependentResearch | null;
 }
 
 export interface FinancialPeriod {

@@ -21,6 +21,7 @@ import {
   formatRatio,
 } from '../utils/format';
 import { InfoTooltip } from './InfoTooltip';
+import { AnalystsView } from './AnalystsView';
 import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
@@ -31,6 +32,8 @@ import {
   type StatementTabId,
 } from './financialsHelpers';
 
+export type CompanySubTabId = 'overview' | 'analysts' | 'financials';
+
 interface CompanyPanelProps {
   symbol: string;
   quote: QuoteMeta | null;
@@ -38,8 +41,10 @@ interface CompanyPanelProps {
   loading: boolean;
   error: string | null;
   isSampleSource?: boolean;
+  subTab?: CompanySubTabId;
+  onSubTabChange?: (tab: CompanySubTabId) => void;
   onRetry: () => void;
-  onOpenModal: (initialTab?: StatementTabId | 'profile') => void;
+  onOpenModal: (initialTab?: StatementTabId | 'analysts' | 'profile') => void;
 }
 
 function MetricCard({
@@ -117,10 +122,17 @@ export function CompanyPanel({
   loading,
   error,
   isSampleSource = false,
+  subTab: controlledSubTab,
+  onSubTabChange,
   onRetry,
   onOpenModal,
 }: CompanyPanelProps) {
-  const [subTab, setSubTab] = useState<'overview' | 'financials'>('overview');
+  const [internalSubTab, setInternalSubTab] = useState<CompanySubTabId>('overview');
+  const subTab = controlledSubTab ?? internalSubTab;
+  const setSubTab = (next: CompanySubTabId) => {
+    setInternalSubTab(next);
+    onSubTabChange?.(next);
+  };
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>('annual');
   const [statementTab, setStatementTab] = useState<StatementTabId>('income');
@@ -371,11 +383,12 @@ export function CompanyPanel({
   return (
     <div className="space-y-3">
       {/* Sub-tab switcher + Expand button */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg bg-surface-2/80 border border-border p-0.5 flex-1">
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="inline-flex rounded-lg bg-surface-2/80 border border-border p-0.5 flex-1 min-w-0">
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'analysts', label: 'Analysts' },
               { id: 'financials', label: 'Financials' },
             ] as const
           ).map((t) => (
@@ -383,7 +396,7 @@ export function CompanyPanel({
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`flex-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+              className={`flex-1 px-1.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap transition-colors ${
                 subTab === t.id
                   ? 'bg-accent text-white shadow-sm'
                   : 'text-fg-muted hover:text-fg'
@@ -393,15 +406,22 @@ export function CompanyPanel({
             </button>
           ))}
         </div>
-        {hasStatements && (
+        {(hasStatements || subTab === 'analysts') && (
           <button
             type="button"
-            onClick={() => onOpenModal(subTab === 'financials' ? statementTab : 'income')}
+            onClick={() =>
+              onOpenModal(
+                subTab === 'analysts'
+                  ? 'analysts'
+                  : subTab === 'financials'
+                    ? statementTab
+                    : 'income',
+              )
+            }
             className="h-7 px-2 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[10px] font-semibold text-fg-muted hover:text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
-            title="Expand full financials view"
+            title={subTab === 'analysts' ? 'Expand analyst ratings' : 'Expand full financials view'}
           >
             <Maximize2 className="w-3 h-3" />
-            <span className="hidden sm:inline">Expand</span>
           </button>
         )}
       </div>
@@ -723,7 +743,7 @@ export function CompanyPanel({
           )}
 
           {/* Analyst Consensus & Price Target */}
-          {analyst && (
+          {analyst && (totalRatings > 0 || targetMean != null) && (
             <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
@@ -789,6 +809,16 @@ export function CompanyPanel({
                   </div>
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={() => setSubTab('analysts')}
+                className="w-full py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent transition-colors"
+              >
+                {analyst.actions.length > 0
+                  ? `View ${analyst.actions.length} Firm Ratings & Analysts →`
+                  : 'View Analysts & Research Links →'}
+              </button>
             </div>
           )}
 
@@ -802,6 +832,20 @@ export function CompanyPanel({
             </button>
           )}
         </>
+      )}
+
+      {subTab === 'analysts' && (
+        <AnalystsView
+          mode="drawer"
+          symbol={profile.symbol || symbol}
+          sector={profile.sector}
+          currency={currency}
+          currentPrice={quote?.price ?? null}
+          analyst={analyst}
+          coverage={fundamentals.coverage}
+          instrumentType={instType}
+          onOpenModal={() => onOpenModal('analysts')}
+        />
       )}
 
       {subTab === 'financials' && (

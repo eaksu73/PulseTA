@@ -1,4 +1,4 @@
-import type { Bar } from '../types/market';
+import type { AnalystFirmAction, Bar } from '../types/market';
 
 export function formatPrice(value: number | null | undefined, decimals = 2): string {
   if (value == null || !Number.isFinite(value)) return '—';
@@ -145,6 +145,40 @@ export function exportStatementToCsv(
   const a = document.createElement('a');
   a.href = url;
   a.download = `${symbol.replace(/[^A-Z0-9._-]/gi, '_')}_${statement}_${periodType}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function exportAnalystActionsToCsv(
+  symbol: string,
+  actions: AnalystFirmAction[],
+  currency = 'USD',
+): void {
+  const esc = (s: string) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const header = `Date,Firm,Action,FromGrade,ToGrade,Sentiment,PriorTarget(${currency}),CurrentTarget(${currency}),TargetAction\n`;
+  const body = actions
+    .map((a) => {
+      const dateStr = a.date > 0 ? new Date(a.date * 1000).toISOString().slice(0, 10) : '';
+      return [
+        esc(dateStr),
+        esc(a.firm),
+        esc(a.action),
+        esc(a.fromGrade || ''),
+        esc(a.toGrade || ''),
+        esc(a.sentiment),
+        a.priorTarget != null ? String(a.priorTarget) : '',
+        a.currentTarget != null ? String(a.currentTarget) : '',
+        esc(a.targetAction || ''),
+      ].join(',');
+    })
+    .join('\n');
+  const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${symbol.replace(/[^A-Z0-9._-]/gi, '_')}_analyst_ratings.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

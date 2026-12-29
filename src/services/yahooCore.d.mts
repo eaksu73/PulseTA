@@ -25,11 +25,15 @@ export declare function computeHasMoreLeft(
 export declare function normalizeYahooSearch(json: unknown): SearchResult[];
 export declare function normalizeYahooMiniQuote(json: unknown, symbol: string): MiniQuote;
 export declare function normalizeYahooTrending(json: unknown, limit?: number): string[];
+export declare function classifyAnalystGrade(
+  rawGrade: unknown,
+): 'buy' | 'hold' | 'sell' | 'unknown';
 export declare function normalizeYahooFundamentals(params: {
   symbol: string;
   quoteSummaryJson?: unknown;
   timeseriesJson?: unknown;
   searchJson?: unknown;
+  insightsJson?: unknown;
   metaFallback?: Partial<QuoteMeta> | null;
   coverage?: 'full' | 'partial';
   source?: string;

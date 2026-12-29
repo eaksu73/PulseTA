@@ -23,8 +23,10 @@ import {
 } from '../ta/education';
 import type { Bar } from '../types/market';
 import { formatPercent, formatPrice, formatVolume } from '../utils/format';
-import { CompanyPanel } from './CompanyPanel';
-import type { StatementTabId } from './financialsHelpers';
+import { lookupAnalystFirm } from '../data/analystDirectory';
+import { CompanyPanel, type CompanySubTabId } from './CompanyPanel';
+import { formatRecommendationLabel } from './financialsHelpers';
+import type { FinancialsModalTabId } from './FinancialsModal';
 import { InfoTooltip } from './InfoTooltip';
 
 export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'company' | 'watchlist';
@@ -35,6 +37,8 @@ interface AnalysisDrawerProps {
   isTouch?: boolean;
   activeTab?: AnalysisTabId;
   onTabChange?: (tab: AnalysisTabId) => void;
+  companySubTab?: CompanySubTabId;
+  onCompanySubTabChange?: (tab: CompanySubTabId) => void;
   quote: QuoteMeta | null;
   bars: Bar[];
   summary: TechnicalSummary | null;
@@ -53,7 +57,9 @@ interface AnalysisDrawerProps {
   onSelectSymbol: (symbol: string) => void;
   onRemoveWatch: (symbol: string) => void;
   onRetryFundamentals: () => void;
-  onOpenFinancialsModal: (initialTab?: StatementTabId | 'profile') => void;
+  onLoadFundamentals?: () => void;
+  onOpenAnalysts?: () => void;
+  onOpenFinancialsModal: (initialTab?: FinancialsModalTabId) => void;
 }
 
 type TabId = AnalysisTabId;
@@ -152,6 +158,8 @@ export function AnalysisDrawer({
   isTouch = false,
   activeTab,
   onTabChange,
+  companySubTab,
+  onCompanySubTabChange,
   quote,
   bars,
   summary,
@@ -170,6 +178,8 @@ export function AnalysisDrawer({
   onSelectSymbol,
   onRemoveWatch,
   onRetryFundamentals,
+  onLoadFundamentals,
+  onOpenAnalysts,
   onOpenFinancialsModal,
 }: AnalysisDrawerProps) {
   const [internalTab, setInternalTab] = useState<TabId>('summary');
@@ -186,6 +196,24 @@ export function AnalysisDrawer({
   const touchFriendly = isTouch || mode === 'inline';
   const priceHint = quote?.priceHint ?? 2;
   const pivots = computePivotLevels(bars, pivotMethod);
+  const instTypeUpper = (fundamentals?.profile.instrumentType || quote?.instrumentType || '').toUpperCase();
+  const isEquityForSummary = !isSampleSource && instTypeUpper === 'EQUITY';
+  const analystData = fundamentals?.analyst ?? null;
+  const wsBuyCount = analystData ? analystData.strongBuy + analystData.buy : 0;
+  const wsHoldCount = analystData ? analystData.hold : 0;
+  const wsSellCount = analystData ? analystData.sell + analystData.strongSell : 0;
+  const wsTotal = wsBuyCount + wsHoldCount + wsSellCount;
+  const wsRec = formatRecommendationLabel(analystData?.recommendationKey ?? null);
+  const wsUpside =
+    analystData?.targetMean != null && quote?.price != null && quote.price > 0
+      ? ((analystData.targetMean - quote.price) / quote.price) * 100
+      : null;
+  const topFirmChips = (analystData?.actions || [])
+    .filter((a, i, arr) => {
+      const k = (lookupAnalystFirm(a.firm)?.canonicalName || a.firm).toLowerCase();
+      return arr.findIndex((x) => (lookupAnalystFirm(x.firm)?.canonicalName || x.firm).toLowerCase() === k) === i;
+    })
+    .slice(0, 3);
 
   const headerEl = mode !== 'inline' && (
     <div className="flex items-center justify-between px-2 pt-2 pb-0 border-b border-border shrink-0">
@@ -252,6 +280,142 @@ export function AnalysisDrawer({
                     </div>
                   </div>
                 </div>
+
+                {/* Wall Street Analyst Sentiment Comparison (equities only) */}
+                {isEquityForSummary && (
+                  <div className="rounded-xl bg-surface-2/60 border border-border p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Wall Street Sentiment
+                      </span>
+                      {analystData && (wsTotal > 0 || analystData.recommendationKey) ? (
+                        <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${wsRec.cls}`}>
+                          {wsRec.label}
+                        </span>
+                      ) : analystData?.research?.valuation ? (
+                        <span
+                          className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                            analystData.research.valuation.description.toLowerCase().includes('undervalued')
+                              ? 'bg-bull/15 text-bull'
+                              : analystData.research.valuation.description.toLowerCase().includes('overvalued')
+                                ? 'bg-bear/15 text-bear'
+                                : 'bg-surface border border-border text-fg-muted'
+                          }`}
+                        >
+                          {analystData.research.valuation.description}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {fundamentalsLoading && !fundamentals ? (
+                      <div className="text-[10px] text-fg-subtle py-1 animate-pulse">
+                        Loading Wall Street sentiment…
+                      </div>
+                    ) : analystData && (wsTotal > 0 || analystData.targetMean != null) ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="font-mono tabular-nums text-fg-muted">
+                            {wsTotal > 0 && (
+                              <>
+                                <span className="text-bull font-semibold">{wsBuyCount}B</span>
+                                {' / '}
+                                <span>{wsHoldCount}H</span>
+                                {' / '}
+                                <span className="text-bear font-semibold">{wsSellCount}S</span>
+                              </>
+                            )}
+                            {analystData.recommendationMean != null && (
+                              <span className="text-fg-subtle text-[10px] ml-1.5">
+                                ({analystData.recommendationMean.toFixed(2)}/5)
+                              </span>
+                            )}
+                          </div>
+                          {analystData.targetMean != null && (
+                            <div className="font-mono tabular-nums text-[10px] shrink-0">
+                              <span className="text-fg font-semibold">
+                                Tgt {formatPrice(analystData.targetMean, 2)}
+                              </span>
+                              {wsUpside != null && (
+                                <span className={`ml-1 font-semibold ${wsUpside >= 0 ? 'text-bull' : 'text-bear'}`}>
+                                  {formatPercent(wsUpside, 1)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {topFirmChips.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {topFirmChips.map((fc) => {
+                              const firmName = lookupAnalystFirm(fc.firm)?.canonicalName || fc.firm;
+                              const chipCls =
+                                fc.sentiment === 'buy'
+                                  ? 'bg-bull/10 text-bull border-bull/25'
+                                  : fc.sentiment === 'sell'
+                                    ? 'bg-bear/10 text-bear border-bear/25'
+                                    : 'bg-surface text-fg-muted border-border';
+                              return (
+                                <span
+                                  key={`${fc.firm}-${fc.date}`}
+                                  className={`text-[9px] font-medium px-1.5 py-0.5 rounded border truncate max-w-[145px] ${chipCls}`}
+                                  title={`${firmName}: ${fc.toGrade || fc.fromGrade || ''}`}
+                                >
+                                  {firmName} · {fc.toGrade || fc.sentiment}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {analystData.research?.valuation && (
+                          <div className="text-[9px] text-fg-subtle">
+                            {analystData.research.valuation.provider}:{' '}
+                            <span
+                              className={
+                                analystData.research.valuation.description.toLowerCase().includes('undervalued')
+                                  ? 'text-bull font-semibold'
+                                  : analystData.research.valuation.description.toLowerCase().includes('overvalued')
+                                    ? 'text-bear font-semibold'
+                                    : 'text-fg-muted font-medium'
+                              }
+                            >
+                              {analystData.research.valuation.description}
+                            </span>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={onOpenAnalysts}
+                          className="w-full py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent transition-colors"
+                        >
+                          Full Analyst View →
+                        </button>
+                      </>
+                    ) : analystData?.research?.valuation ? (
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-fg-subtle">
+                          {analystData.research.valuation.provider} valuation
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onOpenAnalysts}
+                          className="font-semibold text-accent hover:underline"
+                        >
+                          Analyst Links →
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onLoadFundamentals ?? onOpenAnalysts}
+                        className="w-full py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent transition-colors"
+                      >
+                        Load &amp; Compare Wall Street →
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Group pills */}
                 <div className="grid grid-cols-2 gap-2">
@@ -560,6 +724,8 @@ export function AnalysisDrawer({
             loading={fundamentalsLoading}
             error={fundamentalsError}
             isSampleSource={isSampleSource}
+            subTab={companySubTab}
+            onSubTabChange={onCompanySubTabChange}
             onRetry={onRetryFundamentals}
             onOpenModal={onOpenFinancialsModal}
           />

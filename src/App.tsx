@@ -43,8 +43,8 @@ import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
 import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
-import { FinancialsModal } from './components/FinancialsModal';
-import type { StatementTabId } from './components/financialsHelpers';
+import type { CompanySubTabId } from './components/CompanyPanel';
+import { FinancialsModal, type FinancialsModalTabId } from './components/FinancialsModal';
 import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
 import { useViewport } from './hooks/useViewport';
 
@@ -144,7 +144,8 @@ export function App() {
   const [fundamentalsLoading, setFundamentalsLoading] = useState(false);
   const [fundamentalsError, setFundamentalsError] = useState<string | null>(null);
   const [financialsModalOpen, setFinancialsModalOpen] = useState(false);
-  const [financialsModalTab, setFinancialsModalTab] = useState<StatementTabId | 'profile'>('income');
+  const [financialsModalTab, setFinancialsModalTab] = useState<FinancialsModalTabId>('income');
+  const [companySubTab, setCompanySubTab] = useState<CompanySubTabId>('overview');
   const fundamentalsCacheRef = useRef<Map<string, FundamentalsPayload>>(new Map());
   const fundamentalsReqIdRef = useRef(0);
 
@@ -546,6 +547,13 @@ export function App() {
       ? mobileTab === 'company'
       : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'company');
 
+  const summaryVisible = isMobile
+    ? mobileTab === 'summary'
+    : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'summary';
+
+  const isEquitySymbol =
+    !isSampleSource && (quote?.instrumentType || '').toUpperCase() === 'EQUITY';
+
   const loadFundamentalsForSymbol = useCallback(
     async (sym: string, force = false) => {
       const key = sym.trim().toUpperCase();
@@ -591,14 +599,29 @@ export function App() {
   }, [symbol]);
 
   useEffect(() => {
-    if (!infoVisible || isSampleSource) return;
+    if (isSampleSource) return;
+    // Always load when user opens Info / FinancialsModal; in Server mode, also
+    // auto-load for equities when Summary is visible so Wall Street sentiment compares live.
+    const shouldAutoLoad = infoVisible || (!IS_SINGLE_FILE && summaryVisible && isEquitySymbol);
+    if (!shouldAutoLoad) return;
     loadFundamentalsForSymbol(symbol, false);
-  }, [infoVisible, isSampleSource, symbol, loadFundamentalsForSymbol]);
+  }, [infoVisible, summaryVisible, isEquitySymbol, isSampleSource, symbol, loadFundamentalsForSymbol]);
 
-  const handleOpenFinancialsModal = useCallback((initialTab: StatementTabId | 'profile' = 'income') => {
+  const handleOpenFinancialsModal = useCallback((initialTab: FinancialsModalTabId = 'income') => {
     setFinancialsModalTab(initialTab);
     setFinancialsModalOpen(true);
   }, []);
+
+  const handleOpenAnalysts = useCallback(() => {
+    setCompanySubTab('analysts');
+    if (isMobile) {
+      setMobileTab('company');
+    } else {
+      if (isDesktop) setDesktopDrawerOpen(true);
+      else setTabletDrawerOpen(true);
+      setDrawerTab('company');
+    }
+  }, [isMobile, isDesktop]);
 
   // Compute all active indicators with per-uid structural caching so adding/removing
   // one indicator does NOT rebuild MainChart or sibling sub-panes.
@@ -1083,6 +1106,8 @@ export function App() {
             isTouch={isTouch}
             activeTab={mobileTab}
             onTabChange={(tab) => setMobileTab(tab)}
+            companySubTab={companySubTab}
+            onCompanySubTabChange={setCompanySubTab}
             quote={quote}
             bars={bars}
             summary={summary}
@@ -1101,6 +1126,8 @@ export function App() {
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onLoadFundamentals={() => loadFundamentalsForSymbol(symbol, false)}
+            onOpenAnalysts={handleOpenAnalysts}
             onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
@@ -1112,6 +1139,8 @@ export function App() {
             isTouch={isTouch}
             activeTab={drawerTab}
             onTabChange={setDrawerTab}
+            companySubTab={companySubTab}
+            onCompanySubTabChange={setCompanySubTab}
             quote={quote}
             bars={bars}
             summary={summary}
@@ -1130,6 +1159,8 @@ export function App() {
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onLoadFundamentals={() => loadFundamentalsForSymbol(symbol, false)}
+            onOpenAnalysts={handleOpenAnalysts}
             onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
@@ -1141,6 +1172,8 @@ export function App() {
             isTouch={isTouch}
             activeTab={drawerTab}
             onTabChange={setDrawerTab}
+            companySubTab={companySubTab}
+            onCompanySubTabChange={setCompanySubTab}
             quote={quote}
             bars={bars}
             summary={summary}
@@ -1159,6 +1192,8 @@ export function App() {
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
+            onLoadFundamentals={() => loadFundamentalsForSymbol(symbol, false)}
+            onOpenAnalysts={handleOpenAnalysts}
             onOpenFinancialsModal={handleOpenFinancialsModal}
           />
         )}
@@ -1247,6 +1282,7 @@ export function App() {
       <FinancialsModal
         open={financialsModalOpen}
         fundamentals={fundamentals}
+        currentPrice={quote?.price ?? null}
         initialTab={financialsModalTab}
         onClose={() => setFinancialsModalOpen(false)}
       />
