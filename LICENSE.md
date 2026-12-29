@@ -62,4 +62,5 @@ PulseTA incorporates or loads the following third-party open-source packages and
 - **Apache License 2.0:** `http://www.apache.org/licenses/LICENSE-2.0` (applies to `lightweight-charts` and `typescript`).
 - **ISC License:** `lucide-react` permits use, copy, modification, and distribution provided its copyright and permission notices appear in all copies, without warranty.
 - **Market Data:** Live quotes, historical bars, trending symbols, company profiles, and financial statements are fetched from Yahoo Finance (and Stooq fallback when available). PulseTA is not affiliated with, endorsed by, or sponsored by Yahoo Finance or TradingView.
+- **Standalone Company Bios:** In single-file standalone mode, company/fund overview excerpts may be fetched directly from Wikipedia’s MediaWiki API and attributed with a link to the source article under the Creative Commons Attribution-ShareAlike 4.0 License (CC BY-SA 4.0).
 

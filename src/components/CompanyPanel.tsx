@@ -264,15 +264,28 @@ export function CompanyPanel({
               <p className={`text-[11px] text-fg-muted leading-relaxed ${summaryExpanded ? '' : 'line-clamp-4'}`}>
                 {profile.summary}
               </p>
-              {profile.summary.length > 220 && (
-                <button
-                  type="button"
-                  onClick={() => setSummaryExpanded((v) => !v)}
-                  className="mt-1 inline-flex items-center gap-0.5 text-[10px] font-medium text-accent hover:underline"
-                >
-                  {summaryExpanded ? <>Show less <ChevronUp className="w-3 h-3" /></> : <>Read more <ChevronDown className="w-3 h-3" /></>}
-                </button>
-              )}
+              <div className="mt-1 flex items-center justify-between gap-2">
+                {profile.summary.length > 220 ? (
+                  <button
+                    type="button"
+                    onClick={() => setSummaryExpanded((v) => !v)}
+                    className="inline-flex items-center gap-0.5 text-[10px] font-medium text-accent hover:underline"
+                  >
+                    {summaryExpanded ? <>Show less <ChevronUp className="w-3 h-3" /></> : <>Read more <ChevronDown className="w-3 h-3" /></>}
+                  </button>
+                ) : <span />}
+                {profile.summarySource && profile.summaryUrl && (
+                  <a
+                    href={profile.summaryUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[10px] text-fg-subtle hover:text-accent transition-colors"
+                  >
+                    {profile.summarySource}
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -455,15 +468,28 @@ export function CompanyPanel({
                 <p className={`text-[11px] text-fg-muted leading-relaxed ${summaryExpanded ? '' : 'line-clamp-3'}`}>
                   {profile.summary}
                 </p>
-                {profile.summary.length > 180 && (
-                  <button
-                    type="button"
-                    onClick={() => setSummaryExpanded((v) => !v)}
-                    className="mt-1 inline-flex items-center gap-0.5 text-[10px] font-medium text-accent hover:underline"
-                  >
-                    {summaryExpanded ? <>Show less <ChevronUp className="w-3 h-3" /></> : <>Read more <ChevronDown className="w-3 h-3" /></>}
-                  </button>
-                )}
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  {profile.summary.length > 180 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSummaryExpanded((v) => !v)}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-medium text-accent hover:underline"
+                    >
+                      {summaryExpanded ? <>Show less <ChevronUp className="w-3 h-3" /></> : <>Read more <ChevronDown className="w-3 h-3" /></>}
+                    </button>
+                  ) : <span />}
+                  {profile.summarySource && profile.summaryUrl && (
+                    <a
+                      href={profile.summaryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[10px] text-fg-subtle hover:text-accent transition-colors"
+                    >
+                      {profile.summarySource}
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  )}
+                </div>
               </div>
             )}
           </div>

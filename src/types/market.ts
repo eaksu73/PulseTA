@@ -299,6 +299,8 @@ export interface CompanyProfile {
   industry: string | null;
   website: string | null;
   summary: string | null;
+  summarySource?: string | null;
+  summaryUrl?: string | null;
   address: string | null;
   city: string | null;
   state: string | null;

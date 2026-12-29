@@ -401,6 +401,91 @@ export async function fetchMiniQuotesBrowser(rawSymbols: string[]): Promise<Mini
   return results;
 }
 
+const COMPANY_DESC_RE =
+  /\b(company|corporation|corp\.?|inc\.?|conglomerate|bank|financial|fund|etf|trust|airline|manufacturer|retailer|software|semiconductor|pharmaceutical|biotech|energy|telecom|insurer|holding|group|network|platform|automaker|automotive|aerospace|miner|mining|utility|utilities|provider|firm|enterprise)\b/i;
+
+function cleanWikiExtract(raw: string): string {
+  return raw
+    .replace(/\(\s*[,;]?\s*\)/g, '')
+    .replace(/\(\s*[,;]\s*/g, '(')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+async function fetchWikipediaSummary(
+  companyName: string,
+  symbol: string,
+  instrumentType: string,
+): Promise<{ summary: string; url: string | null } | null> {
+  const inst = (instrumentType || '').toUpperCase();
+  if (inst && inst !== 'EQUITY' && inst !== 'ETF' && inst !== 'MUTUALFUND') return null;
+  const query = companyName.trim();
+  if (!query || query.toUpperCase() === symbol.toUpperCase()) return null;
+
+  const cacheKey = `wiki:${query.toLowerCase()}`;
+  const cached = getCache<{ summary: string; url: string | null }>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const searchTerm = inst === 'ETF' ? `${query}` : query;
+    const url =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=3` +
+      `&prop=extracts|info|description&exintro=1&explaintext=1&exsentences=4` +
+      `&inprop=url&format=json&origin=*`;
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 6000);
+    let json: unknown;
+    try {
+      const resp = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return null;
+      json = await resp.json();
+    } finally {
+      window.clearTimeout(timer);
+    }
+
+    const pagesObj = (json as { query?: { pages?: Record<string, {
+      index?: number;
+      title?: string;
+      description?: string;
+      extract?: string;
+      fullurl?: string;
+    }> } })?.query?.pages;
+    if (!pagesObj) return null;
+
+    const pages = Object.values(pagesObj).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    const coreToken = query
+      .replace(/\b(inc|corp|corporation|ltd|limited|llc|plc|nv|sa|se|ag|co|holdings?|group|the)\b\.?/gi, '')
+      .trim()
+      .split(/\s+/)[0]
+      ?.toLowerCase();
+
+    const best = pages.find((p) => {
+      const extract = (p.extract || '').trim();
+      if (extract.length < 40 || /\bmay refer to:/i.test(extract)) return false;
+      const title = (p.title || '').toLowerCase();
+      const desc = p.description || '';
+      const matchesName = coreToken && coreToken.length >= 2 && title.includes(coreToken);
+      const looksLikeCompany = COMPANY_DESC_RE.test(desc) || COMPANY_DESC_RE.test(extract.slice(0, 220));
+      return matchesName && looksLikeCompany;
+    });
+
+    if (!best?.extract) return null;
+    const result = {
+      summary: cleanWikiExtract(best.extract),
+      url: best.fullurl || null,
+    };
+    setCache(cacheKey, result, 24 * 60 * 60_000);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchFundamentalsBrowser(
   rawSymbol: string,
   metaFallback?: Partial<QuoteMeta> | null,
@@ -452,8 +537,26 @@ export async function fetchFundamentalsBrowser(
     coverage: 'partial',
     source: 'Yahoo Finance (Standalone)',
     missingNote:
-      'Showing financial statements and derived ratios via standalone proxy. Full company bio, executives, earnings date, and analyst targets require server mode.',
+      'Executives, next earnings date, and analyst targets require server mode.',
   });
+
+  // Enrich company/fund bio directly from Wikipedia's CORS-enabled API (zero proxy, zero key)
+  if (!payload.profile.summary) {
+    const wiki = await fetchWikipediaSummary(
+      payload.profile.name,
+      payload.profile.symbol,
+      payload.profile.instrumentType,
+    );
+    if (wiki) {
+      payload.profile.summary = wiki.summary;
+      payload.profile.summarySource = 'Wikipedia';
+      payload.profile.summaryUrl = wiki.url;
+    }
+  }
+
+  payload.missingNote = payload.profile.summary
+    ? 'Bio via Wikipedia · Statements via standalone proxy. Executives, earnings date, and analyst targets require server mode.'
+    : 'Financial statements & derived ratios via standalone proxy. Full company bio, executives, earnings date, and analyst targets require server mode.';
 
   setCache(cacheKey, payload, 1_800_000);
   return payload;

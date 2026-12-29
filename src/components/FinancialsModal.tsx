@@ -262,8 +262,21 @@ export function FinancialsModal({
             <div className="space-y-4">
               {profile.summary && (
                 <div className="rounded-xl bg-surface-2/50 border border-border p-4 space-y-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                    Business Description
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                      Business Description
+                    </div>
+                    {profile.summarySource && profile.summaryUrl && (
+                      <a
+                        href={profile.summaryUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[10px] text-fg-subtle hover:text-accent transition-colors"
+                      >
+                        Source: {profile.summarySource}
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    )}
                   </div>
                   <p className="text-xs text-fg-muted leading-relaxed">{profile.summary}</p>
                 </div>

@@ -98,7 +98,7 @@ npm run build:single
 ```
 - **Zero backend, static & `file://` ready:** Serve `dist-single/pulseta.html` from any static HTTP server or open it directly via `file://`. Google Fonts `<link>` tags are preserved; all `localStorage` and `sessionStorage` writes are guarded for restricted contexts.
 - **Public CORS proxy failover:** Live Yahoo Finance requests route through `proxy.cors.dev` → `api.allorigins.win/raw` → `api.codetabs.com` with sticky routing, `60s` cooldowns on failures (`401`/`403`/`429`/`5xx`/network/invalid JSON), and JSON shape validation.
-- **Company financials in standalone mode:** Fetches crumb-free Yahoo `fundamentals-timeseries` + `v1/finance/search` through the proxy chain to render full annual/quarterly statements and derived valuation/profitability ratios (fields requiring an authenticated Yahoo `quoteSummary` session, such as bio, executives, earnings date, and analyst targets, are noted as server-mode only).
+- **Company financials in standalone mode:** Fetches crumb-free Yahoo `fundamentals-timeseries` + `v1/finance/search` through the proxy chain to render full annual/quarterly statements and derived valuation/profitability ratios, and enriches company/fund bios directly from Wikipedia’s CORS-enabled API (`origin=*`, zero proxy). Fields requiring an authenticated Yahoo `quoteSummary` session (executives, next earnings date, and analyst targets) remain server-mode only.
 - **Rate-limit friendly caching:** Uses memory + `sessionStorage` TTL caching, reuses active bars for `Technical Consensus` when on `2Y`/`1D`, and lazily loads Watchlist mini-quotes, Yahoo trending tickers, and Company Info only when opened.
 - **Optional override:** Pass `?proxy=<encodedBaseUrl>` in the URL to prepend a custom CORS proxy URL.
 
