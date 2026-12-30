@@ -87,10 +87,20 @@ function writeStorage(key: string, value: unknown): void {
   }
 }
 
+function getInitialSymbolFromUrl(): string {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('symbol')?.trim().toUpperCase();
+    if (raw && /^[A-Z0-9^.=_-]{1,20}$/.test(raw)) return raw;
+  } catch {
+    // ignore URL parsing errors
+  }
+  return '^IXIC';
+}
+
 export function App() {
   const { isCompact, isPhone, isMobile, isTablet, isDesktop, isTouch } = useViewport();
 
-  const [symbol, setSymbol] = useState<string>('^IXIC');
+  const [symbol, setSymbol] = useState<string>(getInitialSymbolFromUrl);
   const [range, setRange] = useState<string>('1y');
   const [interval, setIntervalState] = useState<string>('1d');
   const [chartType, setChartType] = useState<ChartType>('candlestick');
