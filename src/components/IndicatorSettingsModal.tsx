@@ -27,6 +27,18 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
     }
   }, [indicator]);
 
+  useEffect(() => {
+    if (!indicator) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [indicator, onClose]);
+
   if (!indicator) return null;
   const def = INDICATOR_MAP.get(indicator.id);
   if (!def) return null;
@@ -90,7 +102,7 @@ export function IndicatorSettingsModal({ indicator, onClose, onSave }: Indicator
 
           <div>
             <label className="text-xs text-fg-muted block mb-2">Primary Color</label>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-5 gap-2.5 w-fit">
               {COLORS.map((c) => (
                 <button
                   key={c}

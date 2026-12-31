@@ -368,7 +368,9 @@ export function computeIndicator(bars: Bar[], cfg: ActiveIndicator): ComputedInd
       const levels = [
         ...piv.resistances.map((r) => ({ value: r.value, color: 'rgba(239,68,68,0.55)', style: 'dashed' as const, label: r.label })),
         { value: piv.pivot, color: 'rgba(245,158,11,0.75)', style: 'solid' as const, label: 'P' },
-        ...piv.supports.map((s) => ({ value: s.value, color: 'rgba(34,197,94,0.55)', style: 'dashed' as const, label: s.label })),
+        ...piv.supports
+          .filter((s): s is { label: string; value: number } => s.value != null && s.value > 0)
+          .map((s) => ({ value: s.value, color: 'rgba(34,197,94,0.55)', style: 'dashed' as const, label: s.label })),
       ];
       return {
         uid: cfg.uid,

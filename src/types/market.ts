@@ -218,7 +218,7 @@ export interface PivotLevels {
   method: PivotMethod;
   pivot: number;
   resistances: { label: string; value: number }[];
-  supports: { label: string; value: number }[];
+  supports: { label: string; value: number | null }[];
 }
 
 export interface SupportResistanceLevel {
@@ -244,6 +244,8 @@ export interface RiskStats {
   periodHigh: number;
   periodLow: number;
   barCount: number;
+  interval?: string;
+  relVolIsPartial?: boolean;
 }
 
 export interface VolumeProfileBucket {

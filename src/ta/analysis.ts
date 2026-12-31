@@ -3,6 +3,7 @@ import type {
   PeriodPerformance,
   PivotLevels,
   PivotMethod,
+  QuoteMeta,
   RiskStats,
   SignalAction,
   SignalItem,
@@ -273,6 +274,29 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
   };
 }
 
+function clampPositive(value: number): number | null {
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function getBarsPerYear(interval?: string, isIntraday?: boolean): number {
+  switch (String(interval || '').toLowerCase()) {
+    case '1m': return 252 * 390;
+    case '2m': return 252 * 195;
+    case '5m': return 252 * 78;
+    case '15m': return 252 * 26;
+    case '30m': return 252 * 13;
+    case '60m':
+    case '1h': return 252 * 6.5;
+    case '90m': return 252 * (6.5 / 1.5);
+    case '1d': return 252;
+    case '5d':
+    case '1wk': return 52;
+    case '1mo': return 12;
+    case '3mo': return 4;
+    default: return isIntraday ? 252 * 6.5 : 252;
+  }
+}
+
 export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'): PivotLevels | null {
   if (bars.length < 2) return null;
   // Use previous completed bar or prior 20-bar range if daily/weekly dataset
@@ -294,9 +318,9 @@ export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'
           { label: 'R3', value: p + 1.0 * range },
         ],
         supports: [
-          { label: 'S1', value: p - 0.382 * range },
-          { label: 'S2', value: p - 0.618 * range },
-          { label: 'S3', value: p - 1.0 * range },
+          { label: 'S1', value: clampPositive(p - 0.382 * range) },
+          { label: 'S2', value: clampPositive(p - 0.618 * range) },
+          { label: 'S3', value: clampPositive(p - 1.0 * range) },
         ],
       };
     }
@@ -312,10 +336,10 @@ export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'
           { label: 'R4', value: c + (range * 1.1) / 2 },
         ],
         supports: [
-          { label: 'S1', value: c - (range * 1.1) / 12 },
-          { label: 'S2', value: c - (range * 1.1) / 6 },
-          { label: 'S3', value: c - (range * 1.1) / 4 },
-          { label: 'S4', value: c - (range * 1.1) / 2 },
+          { label: 'S1', value: clampPositive(c - (range * 1.1) / 12) },
+          { label: 'S2', value: clampPositive(c - (range * 1.1) / 6) },
+          { label: 'S3', value: clampPositive(c - (range * 1.1) / 4) },
+          { label: 'S4', value: clampPositive(c - (range * 1.1) / 2) },
         ],
       };
     }
@@ -330,9 +354,9 @@ export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'
           { label: 'R3', value: h + 2 * (p - l) },
         ],
         supports: [
-          { label: 'S1', value: 2 * p - h },
-          { label: 'S2', value: p - range },
-          { label: 'S3', value: l - 2 * (h - p) },
+          { label: 'S1', value: clampPositive(2 * p - h) },
+          { label: 'S2', value: clampPositive(p - range) },
+          { label: 'S3', value: clampPositive(l - 2 * (h - p)) },
         ],
       };
     }
@@ -348,9 +372,9 @@ export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'
           { label: 'R3', value: h + 2 * (p - l) },
         ],
         supports: [
-          { label: 'S1', value: 2 * p - h },
-          { label: 'S2', value: p - range },
-          { label: 'S3', value: l - 2 * (h - p) },
+          { label: 'S1', value: clampPositive(2 * p - h) },
+          { label: 'S2', value: clampPositive(p - range) },
+          { label: 'S3', value: clampPositive(l - 2 * (h - p)) },
         ],
       };
     }
@@ -408,7 +432,14 @@ export function detectSupportResistance(bars: Bar[], maxLevels = 6): SupportResi
   return levels;
 }
 
-export function computeRiskStats(bars: Bar[], fiftyTwoLow: number | null, fiftyTwoHigh: number | null, isIntraday: boolean): RiskStats | null {
+export function computeRiskStats(
+  bars: Bar[],
+  fiftyTwoLow: number | null,
+  fiftyTwoHigh: number | null,
+  isIntraday: boolean,
+  interval?: string,
+  marketState?: QuoteMeta['marketState'],
+): RiskStats | null {
   if (bars.length < 2) return null;
   const first = bars[0];
   const last = bars[bars.length - 1];
@@ -442,7 +473,8 @@ export function computeRiskStats(bars: Bar[], fiftyTwoLow: number | null, fiftyT
     }
   }
 
-  const barsPerYear = isIntraday ? 252 * 6.5 : 252;
+  const effectiveInterval = interval || (isIntraday ? '1h' : '1d');
+  const barsPerYear = getBarsPerYear(effectiveInterval, isIntraday);
   const meanR = returns.length ? returns.reduce((a, b) => a + b, 0) / returns.length : 0;
   const varR =
     returns.length > 1
@@ -458,6 +490,8 @@ export function computeRiskStats(bars: Bar[], fiftyTwoLow: number | null, fiftyT
   const sharpeRatio = stdR > 0 ? ((meanR - 0.04 / barsPerYear) / stdR) * Math.sqrt(barsPerYear) : 0;
   const avgVolume = sumVol / bars.length;
   const relativeVolume = avgVolume > 0 ? last.volume / avgVolume : 1;
+  const relVolIsPartial =
+    marketState === 'OPEN' && (effectiveInterval === '1d' || effectiveInterval === '1wk' || effectiveInterval === '1mo');
 
   const atrArr = atr(bars, 14);
   const lastAtr = lastVal(atrArr);
@@ -484,6 +518,8 @@ export function computeRiskStats(bars: Bar[], fiftyTwoLow: number | null, fiftyT
     periodHigh,
     periodLow,
     barCount: bars.length,
+    interval: effectiveInterval,
+    relVolIsPartial,
   };
 }
 
@@ -493,6 +529,7 @@ export function computePeriodPerformance(
     label: string;
     isCustom: boolean;
     isIntraday: boolean;
+    interval?: string;
     baselinePrice?: number | null;
   },
 ): PeriodPerformance | null {
@@ -531,7 +568,7 @@ export function computePeriodPerformance(
   if (returns.length >= 2) {
     const meanR = returns.reduce((a, b) => a + b, 0) / returns.length;
     const varR = returns.reduce((a, r) => a + (r - meanR) * (r - meanR), 0) / (returns.length - 1);
-    const barsPerYear = options.isIntraday ? 252 * 6.5 : 252;
+    const barsPerYear = getBarsPerYear(options.interval, options.isIntraday);
     volatilityPct = Math.sqrt(varR) * Math.sqrt(barsPerYear) * 100;
   }
 

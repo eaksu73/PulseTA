@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -37,7 +37,8 @@ interface AnalystsViewProps {
   analyst: AnalystConsensus | null;
   coverage: 'full' | 'partial';
   instrumentType: string;
-  onOpenModal?: () => void;
+  initialViewMode?: 'latest' | 'all';
+  onOpenModal?: (viewMode?: 'latest' | 'all') => void;
 }
 
 type RatingFilter = 'all' | 'buy' | 'hold' | 'sell' | 'tier1';
@@ -134,7 +135,10 @@ function ConsensusTrendChart({ trend, compact }: { trend: AnalystTrendPoint[]; c
           </span>
         </div>
       </div>
-      <svg viewBox={`0 0 ${vw} ${vh}`} className="w-full h-auto block select-none">
+      <svg
+        viewBox={`0 0 ${vw} ${vh}`}
+        className={`w-full h-auto block select-none ${compact ? '' : 'max-h-[132px]'}`}
+      >
         {trend.map((pt, i) => {
           const buyCnt = pt.strongBuy + pt.buy;
           const holdCnt = pt.hold;
@@ -205,13 +209,18 @@ export function AnalystsView({
   analyst,
   coverage,
   instrumentType,
+  initialViewMode = 'latest',
   onOpenModal,
 }: AnalystsViewProps) {
   const isModal = mode === 'modal';
   const [filter, setFilter] = useState<RatingFilter>('all');
-  const [viewMode, setViewMode] = useState<'latest' | 'all'>('latest');
+  const [viewMode, setViewMode] = useState<'latest' | 'all'>(initialViewMode);
   const [reportExpanded, setReportExpanded] = useState(false);
   const [showAllNotable, setShowAllNotable] = useState(false);
+
+  useEffect(() => {
+    setViewMode(initialViewMode);
+  }, [initialViewMode]);
 
   const actions = analyst?.actions ?? [];
   const rec = formatRecommendationLabel(analyst?.recommendationKey ?? null);
@@ -314,9 +323,13 @@ export function AnalystsView({
                 )}
               </div>
             </div>
-            {analyst?.numberOfAnalysts != null && (
-              <span className="text-[10px] font-mono text-fg-subtle shrink-0">
-                {analyst.numberOfAnalysts} analysts
+            {(totalRatings > 0 || analyst?.numberOfAnalysts != null) && (
+              <span className="text-[10px] font-mono text-fg-subtle shrink-0 text-right">
+                {totalRatings > 0 && analyst?.numberOfAnalysts != null && totalRatings !== analyst.numberOfAnalysts
+                  ? `${totalRatings} ratings · ${analyst.numberOfAnalysts} targets`
+                  : totalRatings > 0
+                    ? `${totalRatings} ratings`
+                    : `${analyst?.numberOfAnalysts} targets`}
               </span>
             )}
           </div>
@@ -340,12 +353,12 @@ export function AnalystsView({
                   <div className="bg-bear" style={{ width: `${(analyst!.strongSell / totalRatings) * 100}%` }} />
                 )}
               </div>
-              <div className="flex justify-between text-[9px] font-mono text-fg-subtle">
-                <span>SB {analyst!.strongBuy}</span>
-                <span>B {analyst!.buy}</span>
-                <span>H {analyst!.hold}</span>
-                <span>S {analyst!.sell}</span>
-                <span>SS {analyst!.strongSell}</span>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9px] font-mono text-fg-subtle">
+                <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bull" />SB {analyst!.strongBuy}</span>
+                <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bull/65" />B {analyst!.buy}</span>
+                <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-warn" />H {analyst!.hold}</span>
+                <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bear/65" />S {analyst!.sell}</span>
+                <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bear" />SS {analyst!.strongSell}</span>
               </div>
             </div>
           )}
@@ -467,7 +480,7 @@ export function AnalystsView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                Firm Ratings ({filteredActions.length})
+                {viewMode === 'all' ? 'Analyst Actions' : 'Firm Ratings'} ({filteredActions.length})
               </span>
             </div>
             <div className="inline-flex rounded-lg bg-surface-2 border border-border p-0.5">
@@ -716,7 +729,7 @@ export function AnalystsView({
               {onOpenModal && (
                 <button
                   type="button"
-                  onClick={onOpenModal}
+                  onClick={() => onOpenModal('all')}
                   className="w-full py-2 rounded-xl bg-accent-soft hover:bg-accent/20 border border-accent/30 text-[11px] font-semibold text-accent inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Maximize2 className="w-3 h-3" />

@@ -10,6 +10,7 @@ import {
   MAX_LOOKBACK_SEC_BY_INTERVAL,
   VALID_INTERVALS,
   VALID_RANGES,
+  clampIntervalForRange,
   computeHasMoreLeft,
   normalizeYahooChart,
   normalizeYahooFundamentals,
@@ -160,6 +161,7 @@ async function handleChart(url, res) {
 
   let interval = (url.searchParams.get('interval') || DEFAULT_INTERVAL_FOR_RANGE[range] || '1d').toLowerCase();
   if (!VALID_INTERVALS.has(interval)) interval = DEFAULT_INTERVAL_FOR_RANGE[range] || '1d';
+  if (!isPeriodQuery) interval = clampIntervalForRange(range, interval);
 
   const forceRefresh = url.searchParams.get('refresh') === '1';
   const encoded = encodeURIComponent(symbol);
@@ -251,7 +253,7 @@ async function handleChart(url, res) {
       }
     }
     return sendJson(res, 502, {
-      error: yahooErr?.message || `Failed to load market data for ${symbol}`,
+      error: `Unable to load chart data for ${symbol} (${range}/${interval}). Try a different interval or retry.`,
       symbol,
     });
   }

@@ -37,6 +37,59 @@ export const MAX_LOOKBACK_SEC_BY_INTERVAL = {
   '1h': 729 * 86400,
 };
 
+export const ALLOWED_RANGES_BY_INTERVAL = {
+  '1m': new Set(['1d', '5d']),
+  '2m': new Set(['1d', '5d', '1mo']),
+  '5m': new Set(['1d', '5d', '1mo']),
+  '15m': new Set(['1d', '5d', '1mo']),
+  '30m': new Set(['1d', '5d', '1mo']),
+  '90m': new Set(['1d', '5d', '1mo']),
+  '60m': new Set(['1d', '5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y']),
+  '1h': new Set(['1d', '5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y']),
+  '1d': new Set(['5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']),
+  '5d': new Set(['1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']),
+  '1wk': new Set(['1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']),
+  '1mo': new Set(['3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']),
+  '3mo': new Set(['1y', '2y', '5y', '10y', 'max']),
+};
+
+export const INTERVAL_MAX_RANGE_HINT = {
+  '1m': '≤5D',
+  '2m': '≤1M',
+  '5m': '≤1M',
+  '15m': '≤1M',
+  '30m': '≤1M',
+  '90m': '≤1M',
+  '60m': '≤2Y',
+  '1h': '≤2Y',
+  '1d': '≥5D',
+  '5d': '≥1M',
+  '1wk': '≥1M',
+  '1mo': '≥3M',
+  '3mo': '≥1Y',
+};
+
+export function isIntervalAllowedForRange(range, interval) {
+  const r = String(range || '').toLowerCase();
+  const iv = String(interval || '').toLowerCase();
+  const allowed = ALLOWED_RANGES_BY_INTERVAL[iv];
+  return allowed ? allowed.has(r) : false;
+}
+
+export function getAllowedIntervalsForRange(range) {
+  const r = String(range || '').toLowerCase();
+  return Object.keys(ALLOWED_RANGES_BY_INTERVAL).filter((iv) =>
+    ALLOWED_RANGES_BY_INTERVAL[iv].has(r),
+  );
+}
+
+export function clampIntervalForRange(range, interval) {
+  const r = String(range || '1y').toLowerCase();
+  const iv = String(interval || '').toLowerCase();
+  if (VALID_INTERVALS.has(iv) && isIntervalAllowedForRange(r, iv)) return iv;
+  return DEFAULT_INTERVAL_FOR_RANGE[r] || '1d';
+}
+
 export function sanitizeSymbol(raw) {
   return String(raw || '')
     .trim()
@@ -103,6 +156,48 @@ export function normalizeYahooChart(json, symbol, range, interval) {
   }
 
   bars.sort((a, b) => a.time - b.time);
+
+  // Merge Yahoo's trailing live-day snapshot into the active weekly/monthly bar
+  // so 1W/1M charts don't overwrite full-period OHLC & volume with a single day.
+  if (bars.length >= 2) {
+    const prev = bars[bars.length - 2];
+    const last = bars[bars.length - 1];
+    if (interval === '1wk') {
+      const weekOf = (t) => Math.floor((t - 345600) / 604800); // Monday-anchored UTC week
+      if (weekOf(prev.time) === weekOf(last.time) || last.time - prev.time < 5 * 86400) {
+        prev.high = Math.max(prev.high, last.high);
+        prev.low = Math.min(prev.low, last.low);
+        prev.close = last.close;
+        prev.adjClose = last.adjClose;
+        prev.volume = Math.max(prev.volume, last.volume);
+        bars.pop();
+      }
+    } else if (interval === '1mo') {
+      const dp = new Date(prev.time * 1000);
+      const dl = new Date(last.time * 1000);
+      if (dp.getUTCFullYear() === dl.getUTCFullYear() && dp.getUTCMonth() === dl.getUTCMonth()) {
+        prev.high = Math.max(prev.high, last.high);
+        prev.low = Math.min(prev.low, last.low);
+        prev.close = last.close;
+        prev.adjClose = last.adjClose;
+        prev.volume = Math.max(prev.volume, last.volume);
+        bars.pop();
+      }
+    } else if (
+      INTRADAY_INTERVALS.has(interval) &&
+      last.volume === 0 &&
+      last.open === last.high &&
+      last.high === last.low &&
+      last.low === last.close &&
+      last.time - prev.time < 3600
+    ) {
+      prev.high = Math.max(prev.high, last.close);
+      prev.low = Math.min(prev.low, last.close);
+      prev.close = last.close;
+      prev.adjClose = last.adjClose;
+      bars.pop();
+    }
+  }
 
   // Extract dividends & splits events if present
   const events = [];
@@ -293,7 +388,9 @@ export const FUNDAMENTAL_TS_QUARTERLY_TYPES = [
   'quarterlyNetIncome',
   'quarterlyTotalAssets',
   'quarterlyTotalDebt',
+  'quarterlyNetDebt',
   'quarterlyStockholdersEquity',
+  'quarterlyCashCashEquivalentsAndShortTermInvestments',
   'quarterlyCashAndCashEquivalents',
   'quarterlyOperatingCashFlow',
   'quarterlyFreeCashFlow',
@@ -425,7 +522,12 @@ function parseTimeseriesPeriods(tsJson, periodType) {
         currentLiabilities: b.currentLiabilities ?? null,
         stockholdersEquity: b.stockholdersEquity ?? null,
         totalDebt: b.totalDebt ?? null,
-        netDebt: b.netDebt ?? null,
+        netDebt:
+          b.netDebt != null
+            ? b.netDebt
+            : b.totalDebt != null && (b.cashAndShortTerm ?? b.cash) != null
+              ? b.totalDebt - (b.cashAndShortTerm ?? b.cash)
+              : null,
         cashAndShortTerm: b.cashAndShortTerm ?? b.cash ?? null,
         cash: b.cash ?? null,
         workingCapital: b.workingCapital ?? null,

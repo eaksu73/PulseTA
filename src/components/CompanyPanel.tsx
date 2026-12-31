@@ -26,6 +26,7 @@ import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
   STATEMENT_ROWS,
+  detectMissingQuarters,
   formatEpochDate,
   formatRecommendationLabel,
   formatStatementCell,
@@ -33,6 +34,11 @@ import {
 } from './financialsHelpers';
 
 export type CompanySubTabId = 'overview' | 'analysts' | 'financials';
+
+export interface OpenFinancialsModalOptions {
+  periodType?: 'annual' | 'quarterly';
+  analystsViewMode?: 'latest' | 'all';
+}
 
 interface CompanyPanelProps {
   symbol: string;
@@ -44,7 +50,7 @@ interface CompanyPanelProps {
   subTab?: CompanySubTabId;
   onSubTabChange?: (tab: CompanySubTabId) => void;
   onRetry: () => void;
-  onOpenModal: (initialTab?: StatementTabId | 'analysts' | 'profile') => void;
+  onOpenModal: (initialTab?: StatementTabId | 'analysts' | 'profile', opts?: OpenFinancialsModalOptions) => void;
 }
 
 function MetricCard({
@@ -341,6 +347,7 @@ export function CompanyPanel({
   // Equity view
   const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
   const visiblePeriods = periods.slice(-3); // compact 3-col view inside drawer
+  const missingQuarters = periodType === 'quarterly' ? detectMissingQuarters(periods) : [];
   const activeRows = STATEMENT_ROWS[statementTab].filter((row) =>
     visiblePeriods.some((p) => {
       const v = p[row.key];
@@ -416,6 +423,7 @@ export function CompanyPanel({
                   : subTab === 'financials'
                     ? statementTab
                     : 'income',
+                subTab === 'financials' ? { periodType } : undefined,
               )
             }
             className="h-7 px-2 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[10px] font-semibold text-fg-muted hover:text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
@@ -570,7 +578,7 @@ export function CompanyPanel({
               />
               <MetricCard
                 label="EPS (TTM)"
-                value={metrics.trailingEps != null ? formatPrice(metrics.trailingEps, 2) : '—'}
+                value={metrics.trailingEps != null ? metrics.trailingEps.toFixed(2) : '—'}
                 education={FUNDAMENTALS_EDUCATION.eps}
               />
               <MetricCard
@@ -620,7 +628,7 @@ export function CompanyPanel({
                 />
               )}
               <MetricCard
-                label="Free Cash Flow"
+                label="Free Cash Flow (TTM)"
                 value={formatCompactMoney(metrics.freeCashflow, currency)}
                 tone={metrics.freeCashflow != null ? (metrics.freeCashflow >= 0 ? 'bull' : 'bear') : 'neutral'}
                 education={FUNDAMENTALS_EDUCATION.freeCashFlow}
@@ -630,8 +638,13 @@ export function CompanyPanel({
 
           {/* Profitability & Growth */}
           <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-              Profitability &amp; Growth
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                Profitability &amp; Growth
+              </span>
+              <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-surface border border-border text-fg-subtle">
+                TTM · YoY
+              </span>
             </div>
             <RatioBar
               label="Gross Margin"
@@ -696,8 +709,14 @@ export function CompanyPanel({
           {/* Balance Sheet Health */}
           {(metrics.totalCash != null || metrics.totalDebt != null || metrics.debtToEquity != null || metrics.currentRatio != null) && (
             <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                Financial Health
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  <span>Financial Health</span>
+                  <InfoTooltip entry={FUNDAMENTALS_EDUCATION.financialHealthMrq} trigger="icon" placement="left" />
+                </span>
+                <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-surface border border-border text-fg-subtle">
+                  MRQ
+                </span>
               </div>
               {cashDebtTotal != null && (
                 <div className="space-y-1.5">
@@ -763,12 +782,12 @@ export function CompanyPanel({
                     {analyst.sell > 0 && <div className="bg-bear/65" style={{ width: `${(analyst.sell / totalRatings) * 100}%` }} />}
                     {analyst.strongSell > 0 && <div className="bg-bear" style={{ width: `${(analyst.strongSell / totalRatings) * 100}%` }} />}
                   </div>
-                  <div className="flex justify-between text-[9px] font-mono text-fg-subtle">
-                    <span>SB {analyst.strongBuy}</span>
-                    <span>B {analyst.buy}</span>
-                    <span>H {analyst.hold}</span>
-                    <span>S {analyst.sell}</span>
-                    <span>SS {analyst.strongSell}</span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9px] font-mono text-fg-subtle">
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bull" />SB {analyst.strongBuy}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bull/65" />B {analyst.buy}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-warn" />H {analyst.hold}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bear/65" />S {analyst.sell}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-bear" />SS {analyst.strongSell}</span>
                   </div>
                 </div>
               )}
@@ -777,7 +796,10 @@ export function CompanyPanel({
                 <div className="pt-1.5 border-t border-border/70 space-y-1.5">
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="text-fg-subtle">
-                      Price Target {analyst.numberOfAnalysts ? `(${analyst.numberOfAnalysts})` : ''}
+                      Price Target{' '}
+                      {analyst.numberOfAnalysts != null
+                        ? `(${analyst.numberOfAnalysts} targets${totalRatings > 0 && totalRatings !== analyst.numberOfAnalysts ? ` · ${totalRatings} ratings` : ''})`
+                        : ''}
                     </span>
                     {upsidePct != null && (
                       <span className={`font-mono font-semibold ${upsidePct >= 0 ? 'text-bull' : 'text-bear'}`}>
@@ -803,9 +825,9 @@ export function CompanyPanel({
                     )}
                   </div>
                   <div className="flex justify-between text-[10px] font-mono tabular-nums text-fg-muted">
-                    <span>L {formatPrice(targetLow, 0)}</span>
+                    <span>L {formatPrice(targetLow, 2)}</span>
                     <span className="text-accent font-semibold">Avg {formatPrice(targetMean, 2)}</span>
-                    <span>H {formatPrice(targetHigh, 0)}</span>
+                    <span>H {formatPrice(targetHigh, 2)}</span>
                   </div>
                 </div>
               )}
@@ -844,7 +866,7 @@ export function CompanyPanel({
           analyst={analyst}
           coverage={fundamentals.coverage}
           instrumentType={instType}
-          onOpenModal={() => onOpenModal('analysts')}
+          onOpenModal={(vm) => onOpenModal('analysts', { analystsViewMode: vm || 'all' })}
         />
       )}
 
@@ -943,10 +965,17 @@ export function CompanyPanel({
             </div>
           )}
 
+          {missingQuarters.length > 0 && (
+            <div className="rounded-lg bg-warn/10 border border-warn/30 px-2.5 py-1.5 flex items-start gap-1.5 text-[10px] text-fg-muted">
+              <Info className="w-3 h-3 shrink-0 mt-0.5 text-warn" />
+              <span>Skipped by provider: {missingQuarters.join(', ')}</span>
+            </div>
+          )}
+
           {hasStatements && (
             <button
               type="button"
-              onClick={() => onOpenModal(statementTab)}
+              onClick={() => onOpenModal(statementTab, { periodType })}
               className="w-full py-2 rounded-xl bg-accent-soft hover:bg-accent/20 border border-accent/30 text-[11px] font-semibold text-accent inline-flex items-center justify-center gap-1.5 transition-colors"
             >
               <Maximize2 className="w-3 h-3" />

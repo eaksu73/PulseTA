@@ -23,6 +23,7 @@ import {
   getBackfillChunkSeconds,
   mergeBars,
 } from './services/marketApi';
+import { clampIntervalForRange } from './services/yahooCore.mjs';
 import { INDICATOR_MAP, getDefaultParams } from './ta/registry';
 import { computeIndicator } from './ta/indicators';
 import { detectCandlestickPatterns } from './ta/patterns';
@@ -43,7 +44,7 @@ import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
 import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
-import type { CompanySubTabId } from './components/CompanyPanel';
+import type { CompanySubTabId, OpenFinancialsModalOptions } from './components/CompanyPanel';
 import { FinancialsModal, type FinancialsModalTabId } from './components/FinancialsModal';
 import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
 import { useViewport } from './hooks/useViewport';
@@ -69,6 +70,11 @@ const DEFAULT_INDICATORS: ActiveIndicator[] = [
 ];
 
 const DEFAULT_WATCHLIST = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SPY', 'QQQ'];
+
+const INDICATOR_COLOR_CYCLE = [
+  '#3b82f6', '#f59e0b', '#a855f7', '#06b6d4', '#22c55e',
+  '#ec4899', '#ef4444', '#14b8a6', '#eab308', '#94a3b8',
+];
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -98,7 +104,7 @@ function getInitialSymbolFromUrl(): string {
 }
 
 export function App() {
-  const { isCompact, isPhone, isMobile, isTablet, isDesktop, isTouch } = useViewport();
+  const { isCompact, isPhone, isMobile, isTablet, isDesktop, isWideDesktop, isTouch } = useViewport();
 
   const [symbol, setSymbol] = useState<string>(getInitialSymbolFromUrl);
   const [range, setRange] = useState<string>('1y');
@@ -155,6 +161,8 @@ export function App() {
   const [fundamentalsError, setFundamentalsError] = useState<string | null>(null);
   const [financialsModalOpen, setFinancialsModalOpen] = useState(false);
   const [financialsModalTab, setFinancialsModalTab] = useState<FinancialsModalTabId>('income');
+  const [financialsModalPeriodType, setFinancialsModalPeriodType] = useState<'annual' | 'quarterly'>('annual');
+  const [financialsModalAnalystsViewMode, setFinancialsModalAnalystsViewMode] = useState<'latest' | 'all'>('latest');
   const [companySubTab, setCompanySubTab] = useState<CompanySubTabId>('overview');
   const fundamentalsCacheRef = useRef<Map<string, FundamentalsPayload>>(new Map());
   const fundamentalsReqIdRef = useRef(0);
@@ -617,10 +625,15 @@ export function App() {
     loadFundamentalsForSymbol(symbol, false);
   }, [infoVisible, summaryVisible, isEquitySymbol, isSampleSource, symbol, loadFundamentalsForSymbol]);
 
-  const handleOpenFinancialsModal = useCallback((initialTab: FinancialsModalTabId = 'income') => {
-    setFinancialsModalTab(initialTab);
-    setFinancialsModalOpen(true);
-  }, []);
+  const handleOpenFinancialsModal = useCallback(
+    (initialTab: FinancialsModalTabId = 'income', opts?: OpenFinancialsModalOptions) => {
+      setFinancialsModalTab(initialTab);
+      setFinancialsModalPeriodType(opts?.periodType ?? 'annual');
+      setFinancialsModalAnalystsViewMode(opts?.analystsViewMode ?? 'latest');
+      setFinancialsModalOpen(true);
+    },
+    [],
+  );
 
   const handleOpenAnalysts = useCallback(() => {
     setCompanySubTab('analysts');
@@ -720,8 +733,10 @@ export function App() {
         quote?.fiftyTwoWeekLow ?? null,
         quote?.fiftyTwoWeekHigh ?? null,
         payload?.isIntraday ?? false,
+        payload?.interval ?? interval,
+        quote?.marketState,
       ),
-    [bars, quote, payload?.isIntraday],
+    [bars, quote, payload?.isIntraday, payload?.interval, interval],
   );
 
   // Selected timeframe performance — acts as a MOVING WINDOW over the currently visible bars as you pan
@@ -735,13 +750,15 @@ export function App() {
     const toIdx = visibleRange ? Math.max(fromIdx, Math.min(bars.length - 1, visibleRange.to)) : bars.length - 1;
     const visibleSlice = bars.slice(fromIdx, toIdx + 1);
     const atLiveEdge = toIdx >= bars.length - 1 && fromIdx <= 0;
+    const isZoomed = visibleRange != null && bars.length > 10 && (fromIdx > 2 || toIdx < bars.length - 3);
     return computePeriodPerformance(visibleSlice.length ? visibleSlice : bars, {
-      label: labelMap[range] || range.toUpperCase(),
-      isCustom: false,
+      label: isZoomed ? 'View' : (labelMap[range] || range.toUpperCase()),
+      isCustom: isZoomed,
       isIntraday: payload?.isIntraday ?? false,
+      interval: payload?.interval ?? interval,
       baselinePrice: range === '1d' && atLiveEdge ? quote?.previousClose ?? null : null,
     });
-  }, [bars, visibleRange, range, quote?.previousClose, payload?.isIntraday]);
+  }, [bars, visibleRange, range, quote?.previousClose, payload?.isIntraday, payload?.interval, interval]);
 
   // Handlers
   const handleChangeRange = (nextRange: string) => {
@@ -751,17 +768,30 @@ export function App() {
 
   const handleAddIndicator = (def: IndicatorDef) => {
     const uid = `${def.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-    setIndicators((prev) => [
-      ...prev,
-      {
-        uid,
-        id: def.id,
-        params: getDefaultParams(def),
-        color: def.defaultColor,
-        visible: true,
-        paneHeight: def.placement === 'pane' ? 128 : undefined,
-      },
-    ]);
+    setIndicators((prev) => {
+      const samePlacementColors = new Set(
+        prev
+          .filter((a) => INDICATOR_MAP.get(a.id)?.placement === def.placement)
+          .map((a) => a.color.toLowerCase()),
+      );
+      let pickedColor = def.defaultColor;
+      if (samePlacementColors.has(pickedColor.toLowerCase())) {
+        pickedColor =
+          INDICATOR_COLOR_CYCLE.find((c) => !samePlacementColors.has(c.toLowerCase())) ||
+          INDICATOR_COLOR_CYCLE[samePlacementColors.size % INDICATOR_COLOR_CYCLE.length];
+      }
+      return [
+        ...prev,
+        {
+          uid,
+          id: def.id,
+          params: getDefaultParams(def),
+          color: pickedColor,
+          visible: true,
+          paneHeight: def.placement === 'pane' ? 128 : undefined,
+        },
+      ];
+    });
     setIndicatorsHidden(false);
   };
 
@@ -833,8 +863,11 @@ export function App() {
 
   const compareSeries = useMemo(() => {
     if (!compareSymbol || !comparePayload?.bars.length) return null;
-    return { symbol: compareSymbol, color: '#f59e0b', bars: comparePayload.bars };
-  }, [compareSymbol, comparePayload]);
+    const usedColors = new Set(overlays.map((o) => o.plots[0]?.color.toLowerCase()).filter(Boolean));
+    const preferred = ['#ec4899', '#06b6d4', '#14b8a6', '#a855f7', '#eab308'];
+    const color = preferred.find((c) => !usedColors.has(c)) || '#ec4899';
+    return { symbol: compareSymbol, color, bars: comparePayload.bars };
+  }, [compareSymbol, comparePayload, overlays]);
 
   // Escape key returns to crosshair mode / cancels range select / clears selection
   useEffect(() => {
@@ -916,10 +949,11 @@ export function App() {
         isPhone={isPhone}
         isMobile={isMobile}
         isDesktop={isDesktop}
+        isWideToolbar={isWideDesktop}
         drawToolsOpen={drawToolsOpen}
         activeTool={activeTool}
         onChangeRange={handleChangeRange}
-        onChangeInterval={(iv) => setIntervalState(iv)}
+        onChangeInterval={(iv) => setIntervalState(clampIntervalForRange(range, iv))}
         onChangeChartType={setChartType}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onTogglePatterns={() => setShowPatterns((v) => !v)}
@@ -967,6 +1001,7 @@ export function App() {
             currency={quote?.currency || 'USD'}
             priceHint={quote?.priceHint ?? 2}
             intraday={payload?.isIntraday ?? false}
+            timezone={quote?.timezone}
             loading={loading}
             rangeSelectMode={rangeSelectMode}
             isMobile={isMobile}
@@ -1025,6 +1060,7 @@ export function App() {
                 chartType={chartType}
                 theme={theme}
                 intraday={payload?.isIntraday ?? false}
+                timezone={quote?.timezone}
                 priceHint={quote?.priceHint ?? 2}
                 showTimeAxis={displayedPanes.length === 0}
                 showVolumeOverlay={!hasVolumePane}
@@ -1294,6 +1330,8 @@ export function App() {
         fundamentals={fundamentals}
         currentPrice={quote?.price ?? null}
         initialTab={financialsModalTab}
+        initialPeriodType={financialsModalPeriodType}
+        initialAnalystsViewMode={financialsModalAnalystsViewMode}
         onClose={() => setFinancialsModalOpen(false)}
       />
     </div>

@@ -6,6 +6,7 @@ export interface ViewportInfo {
   isMobile: boolean;
   isTablet: boolean;
   isDesktop: boolean;
+  isWideDesktop: boolean;
   isTouch: boolean;
 }
 
@@ -15,6 +16,7 @@ const QUERIES = {
   mobile: '(max-width: 767px)',
   tablet: '(min-width: 768px) and (max-width: 1023px)',
   desktop: '(min-width: 1024px)',
+  wideDesktop: '(min-width: 1180px)',
   touch: '(hover: none), (pointer: coarse)',
 } as const;
 
@@ -26,6 +28,7 @@ function readViewport(): ViewportInfo {
       isMobile: false,
       isTablet: false,
       isDesktop: true,
+      isWideDesktop: true,
       isTouch: false,
     };
   }
@@ -35,6 +38,7 @@ function readViewport(): ViewportInfo {
     isMobile: window.matchMedia(QUERIES.mobile).matches,
     isTablet: window.matchMedia(QUERIES.tablet).matches,
     isDesktop: window.matchMedia(QUERIES.desktop).matches,
+    isWideDesktop: window.matchMedia(QUERIES.wideDesktop).matches,
     isTouch: window.matchMedia(QUERIES.touch).matches,
   };
 }
@@ -54,6 +58,7 @@ export function useViewport(): ViewportInfo {
         prev.isMobile === next.isMobile &&
         prev.isTablet === next.isTablet &&
         prev.isDesktop === next.isDesktop &&
+        prev.isWideDesktop === next.isWideDesktop &&
         prev.isTouch === next.isTouch
           ? prev
           : next,

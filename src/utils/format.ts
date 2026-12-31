@@ -49,16 +49,56 @@ export function formatVolume(value: number | null | undefined): string {
   return value.toFixed(0);
 }
 
-export function formatDateTime(unixSec: number, intraday: boolean): string {
+export function formatTimezoneAbbr(timezone?: string): string {
+  if (!timezone) return '';
+  const common: Record<string, string> = {
+    'America/New_York': 'ET',
+    'America/Chicago': 'CT',
+    'America/Denver': 'MT',
+    'America/Los_Angeles': 'PT',
+    'America/Toronto': 'ET',
+    'Europe/London': 'UK',
+    'Europe/Helsinki': 'EET',
+    'Europe/Istanbul': 'TRT',
+    'Europe/Paris': 'CET',
+    'Europe/Berlin': 'CET',
+    'Asia/Tokyo': 'JST',
+    'Asia/Hong_Kong': 'HKT',
+    UTC: 'UTC',
+  };
+  if (common[timezone]) return common[timezone];
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      timeZoneName: 'short',
+    }).formatToParts(new Date());
+    return parts.find((p) => p.type === 'timeZoneName')?.value || timezone;
+  } catch {
+    return '';
+  }
+}
+
+export function formatDateTime(unixSec: number, intraday: boolean, timezone?: string): string {
   const d = new Date(unixSec * 1000);
   if (intraday) {
-    return d.toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
+    try {
+      return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        ...(timezone ? { timeZone: timezone } : {}),
+      });
+    } catch {
+      return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    }
   }
   return d.toLocaleDateString('en-US', {
     year: 'numeric',
@@ -67,10 +107,27 @@ export function formatDateTime(unixSec: number, intraday: boolean): string {
   });
 }
 
-export function formatShortTime(unixSec: number, intraday: boolean): string {
+export function formatShortTime(unixSec: number, intraday: boolean, timezone?: string): string {
   const d = new Date(unixSec * 1000);
   if (intraday) {
-    return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+    try {
+      return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        ...(timezone ? { timeZone: timezone } : {}),
+      });
+    } catch {
+      return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    }
   }
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' });
 }

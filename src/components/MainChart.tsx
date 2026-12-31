@@ -33,7 +33,15 @@ import type {
 } from '../types/market';
 import { toHeikinAshi } from '../ta/math';
 import { getIndicatorEducation } from '../ta/education';
-import { formatDateTime, formatPrice, formatShortTime, formatVolume, readableTextColor } from '../utils/format';
+import {
+  formatDateTime,
+  formatPrice,
+  formatShortTime,
+  formatSignedPrice,
+  formatTimezoneAbbr,
+  formatVolume,
+  readableTextColor,
+} from '../utils/format';
 import { DrawingOverlay } from './DrawingOverlay';
 import { InfoTooltip } from './InfoTooltip';
 
@@ -50,6 +58,7 @@ interface MainChartProps {
   chartType: ChartType;
   theme: 'dark' | 'light';
   intraday: boolean;
+  timezone?: string;
   priceHint: number;
   showTimeAxis: boolean;
   showVolumeOverlay: boolean;
@@ -107,6 +116,7 @@ export function MainChart({
   chartType,
   theme,
   intraday,
+  timezone,
   priceHint,
   showTimeAxis,
   showVolumeOverlay,
@@ -174,11 +184,27 @@ export function MainChart({
     () => (chartType === 'heikin-ashi' ? toHeikinAshi(bars) : bars),
     [bars, chartType],
   );
+  const hasNegativePrices = useMemo(() => displayBars.some((b) => b.low < 0), [displayBars]);
 
   // Keep latest maps updated for crosshair handler without recreating chart
-  const activeBar = hoveredBar || (displayBars.length ? displayBars[displayBars.length - 1] : null);
-  const barChange = activeBar ? activeBar.close - activeBar.open : 0;
-  const barChangePct = activeBar && activeBar.open ? (barChange / activeBar.open) * 100 : 0;
+  const lastIdx = displayBars.length - 1;
+  const activeBar = hoveredBar || (displayBars.length ? displayBars[lastIdx] : null);
+  const activeIdx = useMemo(() => {
+    if (!activeBar || !displayBars.length) return -1;
+    if (!hoveredBar) return lastIdx;
+    return displayBars.findIndex((b) => b.time === activeBar.time);
+  }, [activeBar, hoveredBar, displayBars, lastIdx]);
+  const prevBar = activeIdx > 0 ? displayBars[activeIdx - 1] : null;
+  const deltaBaseline =
+    chartType === 'heikin-ashi' || !prevBar ? activeBar?.open ?? 0 : prevBar.close;
+  const barChange = activeBar ? activeBar.close - deltaBaseline : 0;
+  const barChangePct = activeBar && deltaBaseline ? (barChange / deltaBaseline) * 100 : 0;
+  const barChangeTitle =
+    chartType === 'heikin-ashi'
+      ? 'Heikin-Ashi synthetic bar change (Close vs Open)'
+      : prevBar
+        ? 'Change vs previous bar close'
+        : 'Change vs bar open';
 
   // Keep latest callbacks in refs so chart listeners never close over stale handlers
   const onLogicalRangeChangeRef = useRef(onLogicalRangeChange);
@@ -544,7 +570,8 @@ export function MainChart({
       }
 
       // Preserve exact viewport on prepend; fit cleanly to full new dataset on switch
-      if (!isSameDataset || !hasFittedRef.current) {
+      const didFitFull = !isSameDataset || !hasFittedRef.current;
+      if (didFitFull) {
         const fullRange = { from: -0.5, to: displayBars.length - 0.5 + 5 } as LogicalRange;
         chart.timeScale().setVisibleLogicalRange(fullRange);
         hasFittedRef.current = true;
@@ -558,17 +585,33 @@ export function MainChart({
       lastDatasetKeyRef.current = datasetKey;
       lastFirstTimeRef.current = displayBars[0].time;
       registerChart('main', chart, mainSeries, closeMapRef.current, datasetKey);
+
+      const finalRange = didFitFull
+        ? ({ from: 0, to: displayBars.length - 1 } as LogicalRange)
+        : chart.timeScale().getVisibleLogicalRange();
+      if (finalRange) onLogicalRangeChangeRef.current('main', finalRange, datasetKey);
     } finally {
       suppressRangeSyncRef.current = false;
     }
-
-    // Notify parent with updated logical range right after initial fit or prepend shift
-    const finalRange = !isSameDataset
-      ? ({ from: 0, to: displayBars.length - 1 } as LogicalRange)
-      : chart.timeScale().getVisibleLogicalRange();
-    if (finalRange) onLogicalRangeChangeRef.current('main', finalRange, datasetKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, compare, chartType, theme, showVolumeOverlay, priceHint]);
+
+  // Suppress negative Y-axis tick labels on non-negative instruments (e.g. 5Y/MAX linear volume margin)
+  useEffect(() => {
+    const chart = aliveChartRef.current;
+    if (!chart) return;
+    const prec = Math.max(2, priceHint);
+    try {
+      chart.applyOptions({
+        localization: {
+          tickmarksPriceFormatter: (prices: number[]) =>
+            prices.map((p) => (!hasNegativePrices && p < 0 ? '' : formatPrice(p, prec))),
+        },
+      });
+    } catch {
+      // ignore if chart already disposed
+    }
+  }, [hasNegativePrices, priceHint, chartState.chart]);
 
   // Dynamically toggle bottom time axis visibility without recreating the chart
   useEffect(() => {
@@ -659,7 +702,7 @@ export function MainChart({
           isMobile ? (
             <div className="flex items-center gap-x-1.5 text-[9.5px] font-mono tabular-nums bg-bg/75 backdrop-blur-[2px] rounded px-1.5 py-0.5 overflow-x-auto no-scrollbar whitespace-nowrap">
               {hoveredBar && (
-                <span className="text-fg-subtle">{formatShortTime(activeBar.time, intraday)}</span>
+                <span className="text-fg-subtle">{formatShortTime(activeBar.time, intraday, timezone)}</span>
               )}
               <span>
                 <span className="text-fg-subtle">O</span>
@@ -692,8 +735,21 @@ export function MainChart({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums bg-bg/70 backdrop-blur-[2px] rounded px-1.5 py-0.5">
-              <span className="font-sans font-semibold text-fg text-xs">{symbol}</span>
-              <span className="text-fg-subtle">{formatDateTime(activeBar.time, intraday)}</span>
+              <span className="font-sans font-semibold text-fg text-xs inline-flex items-center gap-1">
+                <span>{symbol}</span>
+                {chartType === 'heikin-ashi' && (
+                  <span
+                    className="text-[9px] font-bold uppercase px-1 py-0 rounded bg-accent-soft text-accent border border-accent/30"
+                    title="Heikin-Ashi displays averaged candles — prices may differ from spot quote"
+                  >
+                    HA
+                  </span>
+                )}
+              </span>
+              <span className="text-fg-subtle">
+                {formatDateTime(activeBar.time, intraday, timezone)}
+                {intraday && timezone ? ` ${formatTimezoneAbbr(timezone)}` : ''}
+              </span>
               <span>
                 <span className="text-fg-subtle">O </span>
                 <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
@@ -718,9 +774,8 @@ export function MainChart({
                   {formatPrice(activeBar.close, priceHint)}
                 </span>
               </span>
-              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'}>
-                {barChange >= 0 ? '+' : ''}
-                {formatPrice(barChange, priceHint)} ({barChangePct >= 0 ? '+' : ''}
+              <span className={barChange >= 0 ? 'text-bull' : 'text-bear'} title={barChangeTitle}>
+                {formatSignedPrice(barChange, Math.max(2, priceHint))} ({barChangePct >= 0 ? '+' : ''}
                 {barChangePct.toFixed(2)}%)
               </span>
               <span>

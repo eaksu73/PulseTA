@@ -5,10 +5,15 @@ export declare const VALID_INTERVALS: Set<string>;
 export declare const INTRADAY_INTERVALS: Set<string>;
 export declare const DEFAULT_INTERVAL_FOR_RANGE: Record<string, string>;
 export declare const MAX_LOOKBACK_SEC_BY_INTERVAL: Record<string, number>;
+export declare const ALLOWED_RANGES_BY_INTERVAL: Record<string, Set<string>>;
+export declare const INTERVAL_MAX_RANGE_HINT: Record<string, string>;
 export declare const FUNDAMENTAL_TS_ANNUAL_TYPES: string[];
 export declare const FUNDAMENTAL_TS_QUARTERLY_TYPES: string[];
 export declare const FUNDAMENTAL_TS_TYPES: string[];
 
+export declare function isIntervalAllowedForRange(range: string, interval: string): boolean;
+export declare function getAllowedIntervalsForRange(range: string): string[];
+export declare function clampIntervalForRange(range: string, interval: string): string;
 export declare function sanitizeSymbol(raw: unknown): string;
 export declare function isWithinRegularOrExtended(meta: unknown): QuoteMeta['marketState'];
 export declare function normalizeYahooChart(

@@ -6,6 +6,7 @@ import {
   formatPrice,
   formatShortTime,
   formatSignedPrice,
+  formatTimezoneAbbr,
   formatVolume,
 } from '../utils/format';
 
@@ -15,6 +16,7 @@ interface PeriodPerformanceBarProps {
   currency: string;
   priceHint: number;
   intraday: boolean;
+  timezone?: string;
   loading: boolean;
   rangeSelectMode: boolean;
   isMobile?: boolean;
@@ -29,6 +31,7 @@ export function PeriodPerformanceBar({
   currency,
   priceHint,
   intraday,
+  timezone,
   loading,
   rangeSelectMode,
   isMobile = false,
@@ -65,10 +68,10 @@ export function PeriodPerformanceBar({
     <div className="h-[34px] md:h-[36px] shrink-0 px-2.5 md:px-3 flex items-center justify-between gap-2 border-b bg-surface/65 border-border select-none overflow-hidden">
       {/* Left: Prominent % Change for the pre-defined timeframe + Supporting Metrics */}
       <div className="flex items-center gap-2.5 min-w-0">
-        {/* Primary focal badge */}
+        {/* Primary focal badge (Inter sans tabular-nums prevents dotted-zero 0 vs 8 misreads) */}
         <div
-          className={`flex items-center gap-1.5 h-[24px] px-2 rounded-md border font-mono text-[13px] font-bold tabular-nums tracking-tight shrink-0 ${pillClass}`}
-          title={`${performance.label} price change: ${formatSignedPrice(performance.change, priceHint)} (${formatPercent(performance.changePct)})`}
+          className={`flex items-center gap-1.5 h-[24px] px-2 rounded-md border font-sans text-[13px] font-bold tabular-nums tracking-tight shrink-0 ${pillClass}`}
+          title={`${performance.label} price change: ${formatSignedPrice(performance.change, Math.max(2, priceHint))} (${formatPercent(performance.changePct)})`}
         >
           <Icon className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
           <span>{formatPercent(performance.changePct)}</span>
@@ -78,22 +81,25 @@ export function PeriodPerformanceBar({
         </div>
 
         {/* Absolute price change */}
-        <span className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${textTone}`}>
-          {formatSignedPrice(performance.change, priceHint)}
+        <span className={`font-sans text-xs font-semibold tabular-nums shrink-0 ${textTone}`}>
+          {formatSignedPrice(performance.change, Math.max(2, priceHint))}
         </span>
 
         {/* Date span */}
-        <span className="hidden sm:flex items-center gap-1 text-[11px] text-fg-subtle font-mono tabular-nums shrink-0 whitespace-nowrap">
-          <span>{formatShortTime(performance.startTime, intraday)}</span>
+        <span className="hidden sm:flex items-center gap-1 text-[11px] text-fg-subtle font-sans tabular-nums shrink-0 whitespace-nowrap">
+          <span>{formatShortTime(performance.startTime, intraday, timezone)}</span>
           <span className="opacity-60">→</span>
-          <span>{formatShortTime(performance.endTime, intraday)}</span>
+          <span>{formatShortTime(performance.endTime, intraday, timezone)}</span>
+          {intraday && timezone && (
+            <span className="text-[10px] opacity-75 ml-0.5">{formatTimezoneAbbr(timezone)}</span>
+          )}
         </span>
 
         {/* Secondary metrics (progressively disclosed on wider viewports) */}
-        <div className="hidden xl:flex items-center gap-3 border-l border-border pl-2.5 text-[10px] shrink-0">
+        <div className="hidden xl:flex items-center gap-3 border-l border-border pl-2.5 text-[10.5px] shrink-0">
           {/* Period Low–High with mini position bar */}
           <div className="flex items-center gap-1.5" title="Price position within selected range">
-            <span className="font-mono text-fg-muted tabular-nums">
+            <span className="font-sans font-medium text-fg-muted tabular-nums">
               {curr}
               {formatPrice(performance.low, priceHint)}
             </span>
@@ -103,7 +109,7 @@ export function PeriodPerformanceBar({
                 style={{ width: `${performance.rangePositionPct}%` }}
               />
             </div>
-            <span className="font-mono text-fg-muted tabular-nums">
+            <span className="font-sans font-medium text-fg-muted tabular-nums">
               {curr}
               {formatPrice(performance.high, priceHint)}
             </span>
@@ -111,7 +117,7 @@ export function PeriodPerformanceBar({
 
           <div className="flex items-center gap-1">
             <span className="text-fg-subtle">Max DD</span>
-            <span className="font-mono font-medium text-bear tabular-nums">
+            <span className="font-sans font-semibold text-bear tabular-nums">
               {formatPercent(performance.maxDrawdownPct, 2, false)}
             </span>
           </div>
@@ -119,7 +125,7 @@ export function PeriodPerformanceBar({
           {performance.volatilityPct != null && (
             <div className="hidden 2xl:flex items-center gap-1">
               <span className="text-fg-subtle">Vol</span>
-              <span className="font-mono font-medium text-fg-muted tabular-nums">
+              <span className="font-sans font-medium text-fg-muted tabular-nums">
                 {performance.volatilityPct.toFixed(1)}%
               </span>
             </div>
@@ -127,7 +133,7 @@ export function PeriodPerformanceBar({
 
           <div className="hidden 2xl:flex items-center gap-1">
             <span className="text-fg-subtle">Avg Vol</span>
-            <span className="font-mono font-medium text-fg-muted tabular-nums">
+            <span className="font-sans font-medium text-fg-muted tabular-nums">
               {formatVolume(performance.avgVolume)}
             </span>
           </div>

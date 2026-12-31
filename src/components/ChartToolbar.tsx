@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ChartType, DrawingTool } from '../types/market';
+import { INTERVAL_MAX_RANGE_HINT, isIntervalAllowedForRange } from '../services/yahooCore.mjs';
 import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface ChartToolbarProps {
@@ -31,6 +32,7 @@ interface ChartToolbarProps {
   isPhone?: boolean;
   isMobile?: boolean;
   isDesktop?: boolean;
+  isWideToolbar?: boolean;
   drawToolsOpen?: boolean;
   activeTool?: DrawingTool;
   onChangeRange: (range: string) => void;
@@ -97,6 +99,7 @@ export function ChartToolbar({
   isPhone = false,
   isMobile = false,
   isDesktop = true,
+  isWideToolbar,
   drawToolsOpen = false,
   activeTool = 'cursor',
   onChangeRange,
@@ -251,11 +254,20 @@ export function ChartToolbar({
       className="h-7 px-2 rounded-lg bg-surface-2 border border-border text-[11px] font-mono text-fg-muted hover:text-fg outline-none cursor-pointer shrink-0"
       title="Bar interval"
     >
-      {INTERVALS.map((iv) => (
-        <option key={iv.value} value={iv.value} className="bg-surface text-fg">
-          {iv.label}
-        </option>
-      ))}
+      {INTERVALS.map((iv) => {
+        const allowed = isIntervalAllowedForRange(range, iv.value);
+        const hint = INTERVAL_MAX_RANGE_HINT[iv.value];
+        return (
+          <option
+            key={iv.value}
+            value={iv.value}
+            disabled={!allowed}
+            className="bg-surface text-fg disabled:text-fg-subtle"
+          >
+            {allowed ? iv.label : `${iv.label} (${hint})`}
+          </option>
+        );
+      })}
     </select>
   );
 
@@ -668,20 +680,32 @@ export function ChartToolbar({
               <div className="space-y-0.5">
                 {INTERVALS.map((iv) => {
                   const active = interval === iv.value;
+                  const allowed = isIntervalAllowedForRange(range, iv.value);
+                  const hint = INTERVAL_MAX_RANGE_HINT[iv.value];
                   return (
                     <button
                       key={iv.value}
                       type="button"
+                      disabled={!allowed}
                       onClick={() => {
+                        if (!allowed) return;
                         onChangeInterval(iv.value);
                         setIntervalMenuOpen(false);
                       }}
                       className={`w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between font-mono text-sm transition-colors ${
-                        active ? 'bg-accent-soft text-accent font-semibold' : 'text-fg hover:bg-surface-hover'
+                        active
+                          ? 'bg-accent-soft text-accent font-semibold'
+                          : allowed
+                            ? 'text-fg hover:bg-surface-hover'
+                            : 'text-fg-subtle/50 cursor-not-allowed'
                       }`}
                     >
                       <span>{iv.label}</span>
-                      {active && <Check className="w-4 h-4 shrink-0" />}
+                      {active ? (
+                        <Check className="w-4 h-4 shrink-0" />
+                      ) : !allowed && hint ? (
+                        <span className="text-[10px] font-sans text-fg-subtle">{hint}</span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -1043,8 +1067,8 @@ export function ChartToolbar({
     );
   }
 
-  // Mode 2: Narrowed PC & Tablet (640px – 1023px) — adaptive 2-row toolbar
-  if (!isDesktop) {
+  // Mode 2: Narrowed PC & Tablet (640px – 1179px) — adaptive 2-row toolbar
+  if (!(isWideToolbar ?? isDesktop)) {
     return (
       <div className="bg-surface border-b border-border shrink-0 z-20">
         {/* Row 1: Timeframes (scrollable with chevrons/wheel) + pinned Interval */}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, ExternalLink, Users, X } from 'lucide-react';
+import { Download, ExternalLink, Info, Users, X } from 'lucide-react';
 import type { FundamentalsPayload } from '../types/market';
 import {
   exportAnalystActionsToCsv,
@@ -13,7 +13,9 @@ import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
   STATEMENT_ROWS,
-  computeChangePct,
+  computeStatementDelta,
+  deltaToneClass,
+  detectMissingQuarters,
   formatStatementCell,
   type StatementTabId,
 } from './financialsHelpers';
@@ -25,6 +27,8 @@ interface FinancialsModalProps {
   fundamentals: FundamentalsPayload | null;
   currentPrice?: number | null;
   initialTab?: FinancialsModalTabId;
+  initialPeriodType?: 'annual' | 'quarterly';
+  initialAnalystsViewMode?: 'latest' | 'all';
   onClose: () => void;
 }
 
@@ -33,14 +37,19 @@ export function FinancialsModal({
   fundamentals,
   currentPrice = null,
   initialTab = 'income',
+  initialPeriodType = 'annual',
+  initialAnalystsViewMode = 'latest',
   onClose,
 }: FinancialsModalProps) {
   const [tab, setTab] = useState<FinancialsModalTabId>(initialTab);
-  const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>('annual');
+  const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>(initialPeriodType);
 
   useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
+    if (open) {
+      setTab(initialTab);
+      setPeriodType(initialPeriodType);
+    }
+  }, [open, initialTab, initialPeriodType]);
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +64,7 @@ export function FinancialsModal({
 
   const { profile, statements, analyst } = fundamentals;
   const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
+  const missingQuarters = periodType === 'quarterly' ? detectMissingQuarters(periods) : [];
   const isStatement = tab !== 'profile' && tab !== 'analysts';
   const canExport =
     (isStatement && periods.length > 0) ||
@@ -191,8 +201,18 @@ export function FinancialsModal({
                 periods={periods}
                 series={CHART_SERIES_BY_STATEMENT[tab]}
                 currency={statements.currency}
-                height={190}
+                height={150}
               />
+
+              {missingQuarters.length > 0 && (
+                <div className="rounded-lg bg-warn/10 border border-warn/30 px-3 py-2 flex items-center gap-2 text-[11px] text-fg-muted">
+                  <Info className="w-3.5 h-3.5 shrink-0 text-warn" />
+                  <span>
+                    Quarter(s) skipped by Yahoo Finance:{' '}
+                    <span className="font-mono font-semibold text-fg">{missingQuarters.join(', ')}</span>
+                  </span>
+                </div>
+              )}
 
               {periods.length > 0 && rows.length > 0 ? (
                 <div className="rounded-xl border border-border overflow-x-auto bg-surface">
@@ -219,10 +239,12 @@ export function FinancialsModal({
                       {rows.map((row) => {
                         const latestRaw = periods[periods.length - 1]?.[row.key];
                         const prevRaw = periods.length >= 2 ? periods[periods.length - 2]?.[row.key] : null;
-                        const delta = computeChangePct(
+                        const delta = computeStatementDelta(
                           typeof latestRaw === 'number' ? latestRaw : null,
                           typeof prevRaw === 'number' ? prevRaw : null,
+                          { absDelta: row.absDelta },
                         );
+                        const toneCls = deltaToneClass(delta, row.polarity);
                         return (
                           <tr
                             key={String(row.key)}
@@ -251,13 +273,16 @@ export function FinancialsModal({
                             })}
                             {periods.length >= 2 && (
                               <td
-                                className={`text-right font-mono tabular-nums px-3 py-2 whitespace-nowrap text-[11px] font-semibold ${
-                                  delta == null
-                                    ? 'text-fg-subtle'
-                                    : delta >= 0
-                                      ? 'text-bull'
-                                      : 'text-bear'
-                                }`}
+                                className={`text-right font-mono tabular-nums px-3 py-2 whitespace-nowrap text-[11px] font-semibold ${toneCls}`}
+                                title={
+                                  row.absDelta
+                                    ? 'Outflow magnitude change (positive = higher CapEx spending)'
+                                    : row.polarity === 'inverse'
+                                      ? 'Decrease shown in green (lower expense/debt/liability)'
+                                      : row.polarity === 'neutral'
+                                        ? 'Neutral metric (change shown without bullish/bearish coloring)'
+                                        : undefined
+                                }
                               >
                                 {delta != null ? formatPercent(delta, 1) : '—'}
                               </td>
@@ -288,6 +313,7 @@ export function FinancialsModal({
               analyst={analyst}
               coverage={fundamentals.coverage}
               instrumentType={profile.instrumentType}
+              initialViewMode={initialAnalystsViewMode}
             />
           ) : (
             <div className="space-y-4">

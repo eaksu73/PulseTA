@@ -1,6 +1,15 @@
 import { useState } from 'react';
 import type { FinancialPeriod } from '../types/market';
 import { formatCompactMoney, formatRatio } from '../utils/format';
+import {
+  computeStatementDelta,
+  deltaToneClass,
+  detectMissingQuarters,
+  type DeltaPolarity,
+} from '../utils/financialsMath';
+
+export { computeStatementDelta, deltaToneClass, detectMissingQuarters };
+export type { DeltaPolarity };
 
 export type StatementTabId = 'income' | 'balance' | 'cashflow';
 
@@ -10,36 +19,38 @@ export interface StatementRowDef {
   shortLabel?: string;
   kind?: 'money' | 'eps' | 'shares';
   emphasize?: boolean;
+  polarity?: DeltaPolarity;
+  absDelta?: boolean;
 }
 
 export const STATEMENT_ROWS: Record<StatementTabId, StatementRowDef[]> = {
   income: [
     { key: 'revenue', label: 'Revenue', shortLabel: 'Revenue', kind: 'money', emphasize: true },
     { key: 'grossProfit', label: 'Gross Profit', shortLabel: 'Gross Profit', kind: 'money' },
-    { key: 'researchAndDevelopment', label: 'R&D Expense', shortLabel: 'R&D', kind: 'money' },
+    { key: 'researchAndDevelopment', label: 'R&D Expense', shortLabel: 'R&D', kind: 'money', polarity: 'neutral' },
     { key: 'operatingIncome', label: 'Operating Income', shortLabel: 'Op. Income', kind: 'money' },
     { key: 'ebit', label: 'EBIT', shortLabel: 'EBIT', kind: 'money' },
     { key: 'ebitda', label: 'EBITDA (Norm.)', shortLabel: 'EBITDA', kind: 'money' },
-    { key: 'interestExpense', label: 'Interest Expense', shortLabel: 'Interest', kind: 'money' },
-    { key: 'taxProvision', label: 'Tax Provision', shortLabel: 'Taxes', kind: 'money' },
+    { key: 'interestExpense', label: 'Interest Expense', shortLabel: 'Interest', kind: 'money', polarity: 'inverse' },
+    { key: 'taxProvision', label: 'Tax Provision', shortLabel: 'Taxes', kind: 'money', polarity: 'inverse' },
     { key: 'netIncome', label: 'Net Income', shortLabel: 'Net Income', kind: 'money', emphasize: true },
     { key: 'eps', label: 'Implied EPS', shortLabel: 'EPS', kind: 'eps' },
-    { key: 'shares', label: 'Shares Outstanding', shortLabel: 'Shares', kind: 'shares' },
+    { key: 'shares', label: 'Shares Outstanding', shortLabel: 'Shares', kind: 'shares', polarity: 'neutral' },
   ],
   balance: [
     { key: 'totalAssets', label: 'Total Assets', shortLabel: 'Assets', kind: 'money', emphasize: true },
     { key: 'currentAssets', label: 'Current Assets', shortLabel: 'Curr. Assets', kind: 'money' },
     { key: 'cashAndShortTerm', label: 'Cash & Short-Term Inv.', shortLabel: 'Cash & STI', kind: 'money' },
-    { key: 'totalLiabilities', label: 'Total Liabilities', shortLabel: 'Liabilities', kind: 'money' },
-    { key: 'currentLiabilities', label: 'Current Liabilities', shortLabel: 'Curr. Liab.', kind: 'money' },
-    { key: 'totalDebt', label: 'Total Debt', shortLabel: 'Total Debt', kind: 'money' },
-    { key: 'netDebt', label: 'Net Debt', shortLabel: 'Net Debt', kind: 'money' },
+    { key: 'totalLiabilities', label: 'Total Liabilities', shortLabel: 'Liabilities', kind: 'money', polarity: 'inverse' },
+    { key: 'currentLiabilities', label: 'Current Liabilities', shortLabel: 'Curr. Liab.', kind: 'money', polarity: 'inverse' },
+    { key: 'totalDebt', label: 'Total Debt', shortLabel: 'Total Debt', kind: 'money', polarity: 'inverse' },
+    { key: 'netDebt', label: 'Net Debt', shortLabel: 'Net Debt', kind: 'money', polarity: 'inverse' },
     { key: 'workingCapital', label: 'Working Capital', shortLabel: 'Work. Cap.', kind: 'money' },
     { key: 'stockholdersEquity', label: 'Stockholders’ Equity', shortLabel: 'Equity', kind: 'money', emphasize: true },
   ],
   cashflow: [
     { key: 'operatingCashFlow', label: 'Operating Cash Flow', shortLabel: 'Operating CF', kind: 'money', emphasize: true },
-    { key: 'capitalExpenditure', label: 'Capital Expenditure', shortLabel: 'CapEx', kind: 'money' },
+    { key: 'capitalExpenditure', label: 'Capital Expenditure', shortLabel: 'CapEx', kind: 'money', polarity: 'neutral', absDelta: true },
     { key: 'freeCashFlow', label: 'Free Cash Flow', shortLabel: 'Free CF', kind: 'money', emphasize: true },
     { key: 'netIncome', label: 'Net Income', shortLabel: 'Net Income', kind: 'money' },
   ],
@@ -61,7 +72,7 @@ export const CHART_SERIES_BY_STATEMENT: Record<
   ],
   cashflow: [
     { key: 'operatingCashFlow', label: 'Op. CF', color: '#3b82f6' },
-    { key: 'capitalExpenditure', label: 'CapEx', color: '#f59e0b', abs: true },
+    { key: 'capitalExpenditure', label: 'CapEx (outflow)', color: '#f59e0b', abs: true },
     { key: 'freeCashFlow', label: 'Free CF', color: '#22c55e' },
   ],
 };
@@ -201,9 +212,9 @@ export function GroupedBarChart({
 
   return (
     <div className="rounded-xl bg-surface-2/50 border border-border p-2.5">
-      {/* Legend + active period readout */}
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-1.5">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Legend + pinned active period badge (prevents wrapping jump when value width changes) */}
+      <div className={`flex items-start justify-between gap-2 mb-1.5 ${compact ? 'min-h-[32px]' : ''}`}>
+        <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
           {activeSeries.map((s) => {
             const raw = activePeriod?.[s.key];
             const num = typeof raw === 'number' && Number.isFinite(raw) ? (s.abs ? Math.abs(raw) : raw) : null;
@@ -218,12 +229,14 @@ export function GroupedBarChart({
             );
           })}
         </div>
-        <span className="text-[10px] font-mono text-fg-muted">{activePeriod?.periodLabel}</span>
+        <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface border border-border leading-none text-[10px] font-mono font-semibold text-fg-muted">
+          {activePeriod?.periodLabel}
+        </span>
       </div>
 
       <svg
         viewBox={`0 0 ${vw} ${vh}`}
-        className="w-full h-auto block select-none overflow-visible"
+        className={`w-full h-auto block select-none overflow-visible ${compact ? '' : 'max-h-[168px]'}`}
         onMouseLeave={() => setHoverIdx(null)}
       >
         {/* Horizontal gridlines + Y labels */}

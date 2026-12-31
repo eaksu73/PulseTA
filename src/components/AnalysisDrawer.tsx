@@ -31,7 +31,7 @@ import {
 import type { Bar } from '../types/market';
 import { formatPercent, formatPrice, formatVolume } from '../utils/format';
 import { lookupAnalystFirm } from '../data/analystDirectory';
-import { CompanyPanel, type CompanySubTabId } from './CompanyPanel';
+import { CompanyPanel, type CompanySubTabId, type OpenFinancialsModalOptions } from './CompanyPanel';
 import { formatRecommendationLabel } from './financialsHelpers';
 import type { FinancialsModalTabId } from './FinancialsModal';
 import { InfoTooltip } from './InfoTooltip';
@@ -120,7 +120,7 @@ interface AnalysisDrawerProps {
   onRetryFundamentals: () => void;
   onLoadFundamentals?: () => void;
   onOpenAnalysts?: () => void;
-  onOpenFinancialsModal: (initialTab?: FinancialsModalTabId) => void;
+  onOpenFinancialsModal: (initialTab?: FinancialsModalTabId, opts?: OpenFinancialsModalOptions) => void;
 }
 
 type TabId = AnalysisTabId;
@@ -391,6 +391,22 @@ export function AnalysisDrawer({
 
   if (!open) return null;
 
+  const atrUnitLabel = (() => {
+    switch (stats?.interval) {
+      case '1wk': return 'ATR (14W) %';
+      case '1mo': return 'ATR (14M) %';
+      case '1d': return 'ATR (14D) %';
+      case '1h':
+      case '60m': return 'ATR (14×1h) %';
+      case '1m':
+      case '5m':
+      case '15m':
+      case '30m':
+      case '90m': return `ATR (14×${stats.interval}) %`;
+      default: return 'ATR (14) %';
+    }
+  })();
+
   const touchFriendly = isTouch || mode === 'inline';
   const priceHint = quote?.priceHint ?? 2;
   const pivots = computePivotLevels(bars, pivotMethod);
@@ -605,7 +621,7 @@ export function AnalysisDrawer({
                                 Tgt {formatPrice(analystData.targetMean, 2)}
                               </span>
                               {wsUpside != null && (
-                                <span className={`ml-1 font-semibold ${wsUpside >= 0 ? 'text-bull' : 'text-bear'}`}>
+                                <span className={`ml-1.5 font-semibold ${wsUpside >= 0 ? 'text-bull' : 'text-bear'}`}>
                                   {formatPercent(wsUpside, 1)}
                                 </span>
                               )}
@@ -853,7 +869,9 @@ export function AnalysisDrawer({
                   {pivots.supports.map((s) => (
                     <div key={s.label} className="flex justify-between px-2.5 py-1.5">
                       <span className="text-bull font-mono">{s.label}</span>
-                      <span className="font-mono tabular-nums text-fg">{formatPrice(s.value, priceHint)}</span>
+                      <span className={`font-mono tabular-nums ${s.value != null ? 'text-fg' : 'text-fg-subtle'}`}>
+                        {s.value != null ? formatPrice(s.value, priceHint) : 'N/A'}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -973,12 +991,13 @@ export function AnalysisDrawer({
               <StatCard label="Avg Volume" value={formatVolume(stats.avgVolume)} />
               <StatCard
                 label="Rel. Volume"
-                value={`${stats.relativeVolume.toFixed(2)}x`}
+                value={`${stats.relativeVolume.toFixed(2)}x${stats.relVolIsPartial ? ' live' : ''}`}
                 tone={stats.relativeVolume >= 1.5 ? 'bull' : 'neutral'}
               />
               <StatCard
-                label="ATR (14) %"
+                label={atrUnitLabel}
                 value={stats.atrPct != null ? `${stats.atrPct.toFixed(2)}%` : '—'}
+                education={STATS_EDUCATION.cards['ATR (14) %']}
               />
               <StatCard label="Bars Analyzed" value={String(stats.barCount)} />
             </div>

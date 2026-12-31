@@ -10,6 +10,7 @@ import {
   MAX_LOOKBACK_SEC_BY_INTERVAL,
   VALID_INTERVALS,
   VALID_RANGES,
+  clampIntervalForRange,
   computeHasMoreLeft,
   normalizeYahooChart,
   normalizeYahooFundamentals,
@@ -218,7 +219,7 @@ export async function fetchChartDataBrowser(
   const range = VALID_RANGES.has(r) ? r : '1y';
 
   const iv = (rawInterval || DEFAULT_INTERVAL_FOR_RANGE[range] || '1d').toLowerCase();
-  const interval = VALID_INTERVALS.has(iv) ? iv : DEFAULT_INTERVAL_FOR_RANGE[range] || '1d';
+  const interval = clampIntervalForRange(range, VALID_INTERVALS.has(iv) ? iv : DEFAULT_INTERVAL_FOR_RANGE[range] || '1d');
 
   const cacheKey = `chart:${symbol}:${range}:${interval}`;
   if (!refresh) {

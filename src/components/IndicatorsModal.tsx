@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Layers, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import type { ActiveIndicator, IndicatorCategory, IndicatorDef } from '../types/market';
 import { INDICATOR_MAP, INDICATOR_REGISTRY } from '../ta/registry';
+import { rankIndicators } from '../ta/search';
 import { getIndicatorEducation } from '../ta/education';
 import { useViewport } from '../hooks/useViewport';
 import { InfoTooltip } from './InfoTooltip';
@@ -38,18 +39,22 @@ export function IndicatorsModal({
   const [cat, setCat] = useState<'all' | IndicatorCategory>('all');
   const [mobileSection, setMobileSection] = useState<'catalog' | 'active'>('catalog');
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return INDICATOR_REGISTRY.filter((d) => {
-      if (cat !== 'all' && d.category !== cat) return false;
-      if (!q) return true;
-      return (
-        d.name.toLowerCase().includes(q) ||
-        d.shortName.toLowerCase().includes(q) ||
-        d.description.toLowerCase().includes(q)
-      );
-    });
-  }, [query, cat]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  const filtered = useMemo(
+    () => rankIndicators(INDICATOR_REGISTRY, query, cat),
+    [query, cat],
+  );
 
   const activeCountById = useMemo(() => {
     const map = new Map<string, number>();
@@ -193,6 +198,11 @@ export function IndicatorsModal({
                           style={{ background: def.defaultColor }}
                         />
                         <span className="text-xs font-semibold text-fg">{def.name}</span>
+                        {!def.name.toLowerCase().includes(def.shortName.toLowerCase()) && (
+                          <span className="text-[10px] font-mono font-semibold px-1 py-0 rounded bg-accent-soft text-accent">
+                            {def.shortName}
+                          </span>
+                        )}
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle uppercase">
                           {def.placement === 'main' ? 'Overlay' : def.placement === 'volume-profile' ? 'Profile' : 'Pane'}
                         </span>

@@ -640,7 +640,7 @@ export const STATS_EDUCATION = {
       title: 'Relative Volume',
       badge: 'Liquidity',
       what: 'Ratio of the latest bar’s volume divided by the average volume for this window.',
-      howToRead: 'Above 1.5x signals elevated activity—often validating breakouts, breakdowns, or major news reactions.',
+      howToRead: 'Above 1.5x signals elevated activity—often validating breakouts, breakdowns, or major news reactions. While the market is open, daily/weekly/monthly bars reflect partial-session volume vs completed-bar averages (marked “live”).',
     },
     'ATR (14) %': {
       title: 'ATR (14) %',
@@ -781,20 +781,26 @@ export const FUNDAMENTALS_EDUCATION: Record<string, EducationEntry> = {
   freeCashFlow: {
     title: 'Free Cash Flow (FCF)',
     badge: 'Cash Flow',
-    what: 'Operating cash flow minus capital expenditures (CapEx).',
-    howToRead: 'Real cash left over to fund buybacks, dividends, debt paydown, or acquisitions. Often viewed as harder to manipulate than net income.',
+    what: 'Operating cash flow minus capital expenditures (CapEx). Overview shows Yahoo’s trailing 12-month (TTM) Levered FCF snapshot; the Cash Flow statement reports period Operating CF − CapEx.',
+    howToRead: 'Real cash left over to fund buybacks, dividends, debt paydown, or acquisitions. Because Yahoo’s TTM Levered FCF adjusts for debt changes, it can differ from the fiscal statement’s standard FCF.',
+  },
+  financialHealthMrq: {
+    title: 'Financial Health (MRQ)',
+    badge: 'Balance Sheet',
+    what: 'Most Recent Quarter (MRQ) balance sheet snapshot reported by Yahoo Finance.',
+    howToRead: 'Includes cash, cash equivalents & short-term investments vs total debt, Debt/Equity, and Current Ratio. May be newer than the latest annual FY statement.',
   },
   revenueGrowth: {
     title: 'Revenue Growth (YoY)',
     badge: 'Growth',
-    what: 'Year-over-year percentage change in total revenue.',
+    what: 'Year-over-year percentage change in latest reported quarterly revenue (Yahoo snapshot).',
     howToRead: 'Tracks top-line demand momentum. Sustaining double-digit growth at large scale is typically rewarded with higher multiples.',
   },
   earningsGrowth: {
     title: 'Earnings Growth (YoY)',
     badge: 'Growth',
-    what: 'Year-over-year percentage change in net income or EPS.',
-    howToRead: 'Faster earnings growth than revenue growth indicates operating leverage and expanding margins.',
+    what: 'Year-over-year percentage change in latest reported quarterly earnings/EPS (Yahoo snapshot).',
+    howToRead: 'Faster earnings growth than revenue growth indicates operating leverage and expanding margins. Unusual prior-year one-offs can temporarily skew YoY%.',
   },
   analystConsensus: {
     title: 'Wall Street Consensus',
