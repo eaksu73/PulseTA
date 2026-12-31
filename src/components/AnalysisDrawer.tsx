@@ -1,5 +1,12 @@
-import { useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { Check, Trash2, X } from 'lucide-react';
 import type {
   FundamentalsPayload,
   MiniQuote,
@@ -30,6 +37,60 @@ import type { FinancialsModalTabId } from './FinancialsModal';
 import { InfoTooltip } from './InfoTooltip';
 
 export type AnalysisTabId = 'summary' | 'signals' | 'stats' | 'company' | 'watchlist';
+export type DrawerTextSize = 'compact' | 'comfortable' | 'large';
+
+const DEFAULT_DRAWER_WIDTH = 380;
+const MIN_DRAWER_WIDTH = 320;
+const MAX_DRAWER_WIDTH = 560;
+const DRAWER_WIDTH_KEY = 'pulseta:drawerWidth';
+const DRAWER_TEXT_SIZE_KEY = 'pulseta:drawerTextSize';
+
+const TEXT_SIZE_OPTIONS: { id: DrawerTextSize; label: string; desc: string }[] = [
+  { id: 'compact', label: 'Compact', desc: 'High density' },
+  { id: 'comfortable', label: 'Comfortable', desc: 'Balanced (Default)' },
+  { id: 'large', label: 'Large', desc: 'Easy reading' },
+];
+
+function clampDrawerWidth(w: number): number {
+  const maxByViewport =
+    typeof window !== 'undefined'
+      ? Math.max(MIN_DRAWER_WIDTH, Math.floor(window.innerWidth * 0.48))
+      : MAX_DRAWER_WIDTH;
+  const max = Math.min(MAX_DRAWER_WIDTH, maxByViewport);
+  return Math.round(Math.max(MIN_DRAWER_WIDTH, Math.min(max, w)));
+}
+
+function readStoredDrawerWidth(): number {
+  try {
+    const raw = localStorage.getItem(DRAWER_WIDTH_KEY);
+    if (!raw) return clampDrawerWidth(DEFAULT_DRAWER_WIDTH);
+    const parsed = Number(JSON.parse(raw));
+    if (!Number.isFinite(parsed)) return clampDrawerWidth(DEFAULT_DRAWER_WIDTH);
+    return clampDrawerWidth(parsed);
+  } catch {
+    return clampDrawerWidth(DEFAULT_DRAWER_WIDTH);
+  }
+}
+
+function readStoredTextSize(): DrawerTextSize {
+  try {
+    const raw = localStorage.getItem(DRAWER_TEXT_SIZE_KEY);
+    if (!raw) return 'comfortable';
+    const parsed = JSON.parse(raw);
+    if (parsed === 'compact' || parsed === 'comfortable' || parsed === 'large') return parsed;
+    return 'comfortable';
+  } catch {
+    return 'comfortable';
+  }
+}
+
+function writeDrawerPref(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage errors in restricted file:// or private browsing contexts
+  }
+}
 
 interface AnalysisDrawerProps {
   open: boolean;
@@ -190,6 +251,143 @@ export function AnalysisDrawer({
   };
   const [pivotMethod, setPivotMethod] = useState<PivotMethod>('standard');
   const [signalFilter, setSignalFilter] = useState<'all' | 'oscillator' | 'ma'>('all');
+  const [drawerWidth, setDrawerWidth] = useState<number>(readStoredDrawerWidth);
+  const [isResizing, setIsResizing] = useState(false);
+  const [textSize, setTextSize] = useState<DrawerTextSize>(readStoredTextSize);
+  const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
+  const [sizeMenuPos, setSizeMenuPos] = useState<{ top: number; left: number }>({ top: 48, left: 0 });
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const sizeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sizeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Re-clamp docked width when the browser window shrinks
+  useEffect(() => {
+    if (mode !== 'docked') return;
+    const onResize = () => {
+      setDrawerWidth((prev) => {
+        const clamped = clampDrawerWidth(prev);
+        return clamped === prev ? prev : clamped;
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [mode]);
+
+  // Restore body cursor/selection on unmount if unmounted mid-drag
+  useEffect(() => {
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, []);
+
+  // Dismiss text-size popover on outside pointerdown, Escape, or resize
+  useEffect(() => {
+    if (!sizeMenuOpen) return;
+    const updatePos = () => {
+      const rect = sizeBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuW = 192;
+      setSizeMenuPos({
+        top: rect.bottom + 6,
+        left: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
+      });
+    };
+    updatePos();
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (sizeBtnRef.current?.contains(target) || sizeMenuRef.current?.contains(target)) return;
+      setSizeMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSizeMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updatePos);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updatePos);
+    };
+  }, [sizeMenuOpen]);
+
+  const handleSelectTextSize = (next: DrawerTextSize) => {
+    setTextSize(next);
+    writeDrawerPref(DRAWER_TEXT_SIZE_KEY, next);
+    setSizeMenuOpen(false);
+  };
+
+  const endDrag = (target: HTMLElement | null, pointerId: number | null) => {
+    if (target && pointerId != null) {
+      try {
+        target.releasePointerCapture(pointerId);
+      } catch {
+        // ignore if already released
+      }
+    }
+    dragRef.current = null;
+    setIsResizing(false);
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    setDrawerWidth((cur) => {
+      writeDrawerPref(DRAWER_WIDTH_KEY, cur);
+      return cur;
+    });
+  };
+
+  const handleResizePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    dragRef.current = { startX: e.clientX, startWidth: drawerWidth };
+    setIsResizing(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const handleResizePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const next = clampDrawerWidth(drag.startWidth + (drag.startX - e.clientX));
+    setDrawerWidth(next);
+  };
+
+  const handleResizePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    endDrag(e.currentTarget, e.pointerId);
+  };
+
+  const handleResizeDoubleClick = () => {
+    const reset = clampDrawerWidth(DEFAULT_DRAWER_WIDTH);
+    setDrawerWidth(reset);
+    writeDrawerPref(DRAWER_WIDTH_KEY, reset);
+  };
+
+  const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setDrawerWidth((prev) => {
+        const next = clampDrawerWidth(prev + 20);
+        writeDrawerPref(DRAWER_WIDTH_KEY, next);
+        return next;
+      });
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setDrawerWidth((prev) => {
+        const next = clampDrawerWidth(prev - 20);
+        writeDrawerPref(DRAWER_WIDTH_KEY, next);
+        return next;
+      });
+    } else if (e.key === 'Home' || e.key === '0') {
+      e.preventDefault();
+      handleResizeDoubleClick();
+    }
+  };
 
   if (!open) return null;
 
@@ -216,8 +414,8 @@ export function AnalysisDrawer({
     .slice(0, 3);
 
   const headerEl = mode !== 'inline' && (
-    <div className="flex items-center justify-between px-2 pt-2 pb-0 border-b border-border shrink-0">
-      <div className="flex items-center gap-0.5 min-w-0">
+    <div className="flex items-center justify-between gap-1 px-2 pt-2 pb-0 border-b border-border shrink-0">
+      <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
         {(
           [
             { id: 'summary', label: 'Summary' },
@@ -231,7 +429,7 @@ export function AnalysisDrawer({
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`px-2 py-2 text-[11px] font-semibold border-b-2 whitespace-nowrap transition-colors ${
+            className={`px-2.5 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
               tab === t.id
                 ? 'border-accent text-accent'
                 : 'border-transparent text-fg-muted hover:text-fg'
@@ -241,19 +439,90 @@ export function AnalysisDrawer({
           </button>
         ))}
       </div>
-      <button
-        type="button"
-        onClick={onClose}
-        className="p-1.5 mb-1 rounded-md hover:bg-surface-hover text-fg-subtle hover:text-fg"
-        title="Close panel"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
+      <div className="flex items-center gap-0.5 mb-1 shrink-0">
+        <button
+          ref={sizeBtnRef}
+          type="button"
+          onClick={() => {
+            const rect = sizeBtnRef.current?.getBoundingClientRect();
+            if (rect) {
+              const menuW = 192;
+              setSizeMenuPos({
+                top: rect.bottom + 6,
+                left: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
+              });
+            }
+            setSizeMenuOpen((v) => !v);
+          }}
+          aria-haspopup="menu"
+          aria-expanded={sizeMenuOpen}
+          title={`Text size: ${TEXT_SIZE_OPTIONS.find((o) => o.id === textSize)?.label ?? textSize}`}
+          className={`h-7 px-1.5 rounded-md text-[11px] font-semibold tracking-tight transition-colors ${
+            sizeMenuOpen
+              ? 'bg-accent-soft text-accent'
+              : 'text-fg-subtle hover:text-fg hover:bg-surface-hover'
+          }`}
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1.5 rounded-md hover:bg-surface-hover text-fg-subtle hover:text-fg"
+          title="Close panel"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
     </div>
   );
 
+  const sizeMenuEl =
+    mode !== 'inline' &&
+    sizeMenuOpen &&
+    createPortal(
+      <div
+        ref={sizeMenuRef}
+        role="menu"
+        aria-label="Analysis panel text size"
+        style={{ top: sizeMenuPos.top, left: sizeMenuPos.left }}
+        className="fixed z-[130] w-48 rounded-xl bg-surface border border-border-strong shadow-2xl p-1.5 space-y-0.5"
+      >
+        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+          Panel Text Size
+        </div>
+        {TEXT_SIZE_OPTIONS.map((opt) => {
+          const active = textSize === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={active}
+              onClick={() => handleSelectTextSize(opt.id)}
+              className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                active ? 'bg-accent-soft text-accent' : 'text-fg hover:bg-surface-hover'
+              }`}
+            >
+              <div>
+                <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                <div className={`text-[10px] leading-tight mt-0.5 ${active ? 'text-accent/80' : 'text-fg-subtle'}`}>
+                  {opt.desc}
+                </div>
+              </div>
+              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+          );
+        })}
+      </div>,
+      document.body,
+    );
+
   const bodyEl = (
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+      <div
+        className="analysis-drawer-body flex-1 overflow-y-auto p-3.5 space-y-4"
+        data-text-size={mode === 'inline' ? undefined : textSize}
+      >
         {tab === 'summary' && (
           <>
             {summary ? (
@@ -357,7 +626,7 @@ export function AnalysisDrawer({
                               return (
                                 <span
                                   key={`${fc.firm}-${fc.date}`}
-                                  className={`text-[9px] font-medium px-1.5 py-0.5 rounded border truncate max-w-[145px] ${chipCls}`}
+                                  className={`text-[9px] font-medium px-1.5 py-0.5 rounded border truncate max-w-full ${chipCls}`}
                                   title={`${firmName}: ${fc.toGrade || fc.fromGrade || ''}`}
                                 >
                                   {firmName} · {fc.toGrade || fc.sentiment}
@@ -751,9 +1020,9 @@ export function AnalysisDrawer({
                         : 'bg-surface-2/40 hover:bg-surface-hover border-border'
                     }`}
                   >
-                    <div className="min-w-0">
+                    <div className="flex-1 min-w-0">
                       <div className="font-mono text-xs font-semibold text-fg">{wq.symbol}</div>
-                      <div className="text-[10px] text-fg-subtle truncate max-w-[100px]">{wq.name}</div>
+                      <div className="text-[10px] text-fg-subtle truncate">{wq.name}</div>
                     </div>
 
                     <MiniSparkline data={wq.sparkline} positive={up} />
@@ -806,18 +1075,53 @@ export function AnalysisDrawer({
           className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
           onClick={onClose}
         />
-        <aside className="fixed inset-y-0 right-0 z-40 w-[360px] max-w-[85vw] bg-surface border-l border-border-strong shadow-2xl flex flex-col overflow-hidden">
+        <aside className="fixed inset-y-0 right-0 z-40 w-[380px] max-w-[88vw] bg-surface border-l border-border-strong shadow-2xl flex flex-col overflow-hidden">
           {headerEl}
           {bodyEl}
         </aside>
+        {sizeMenuEl}
       </>
     );
   }
 
   return (
-    <aside className="w-[310px] max-w-[92vw] shrink-0 bg-surface border-l border-border flex flex-col z-20 overflow-hidden">
-      {headerEl}
-      {bodyEl}
+    <aside
+      style={{ width: `${drawerWidth}px` }}
+      className="relative max-w-[92vw] shrink-0 bg-surface border-l border-border flex flex-col z-20 overflow-visible"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize analysis panel"
+        aria-valuenow={drawerWidth}
+        aria-valuemin={MIN_DRAWER_WIDTH}
+        aria-valuemax={MAX_DRAWER_WIDTH}
+        tabIndex={0}
+        title="Drag to resize · Double-click to reset (380px)"
+        onPointerDown={handleResizePointerDown}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        onDoubleClick={handleResizeDoubleClick}
+        onKeyDown={handleResizeKeyDown}
+        className="absolute inset-y-0 -left-1.5 w-3 z-30 cursor-col-resize group flex items-center justify-center touch-none select-none outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+      >
+        <div
+          className={`w-[2px] h-full transition-colors ${
+            isResizing ? 'bg-accent' : 'bg-transparent group-hover:bg-accent/70'
+          }`}
+        />
+        <div
+          className={`absolute w-1 h-8 rounded-full transition-opacity ${
+            isResizing ? 'bg-accent opacity-100' : 'bg-fg-subtle/70 opacity-0 group-hover:opacity-100'
+          }`}
+        />
+      </div>
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {headerEl}
+        {bodyEl}
+      </div>
+      {sizeMenuEl}
     </aside>
   );
 }

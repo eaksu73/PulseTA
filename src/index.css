@@ -124,3 +124,48 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.36);
 }
+
+/* Analysis Drawer desktop/tablet typography presets (mobile inline mode omits data-text-size) */
+.analysis-drawer-body[data-text-size="comfortable"] .text-\[8px\],
+.analysis-drawer-body[data-text-size="comfortable"] .text-\[9px\] {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.analysis-drawer-body[data-text-size="comfortable"] .text-\[10px\] {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.analysis-drawer-body[data-text-size="comfortable"] .text-\[11px\] {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.analysis-drawer-body[data-text-size="comfortable"] .text-xs {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.analysis-drawer-body[data-text-size="comfortable"] .text-sm {
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.analysis-drawer-body[data-text-size="large"] .text-\[8px\],
+.analysis-drawer-body[data-text-size="large"] .text-\[9px\] {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.analysis-drawer-body[data-text-size="large"] .text-\[10px\] {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.analysis-drawer-body[data-text-size="large"] .text-\[11px\] {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.analysis-drawer-body[data-text-size="large"] .text-xs {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.analysis-drawer-body[data-text-size="large"] .text-sm {
+  font-size: 17px;
+  line-height: 1.4;
+}

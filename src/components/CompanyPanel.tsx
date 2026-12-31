@@ -451,7 +451,7 @@ export function CompanyPanel({
                     </span>
                   )}
                   {profile.industry && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface border border-border text-fg-subtle truncate max-w-[180px]">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface border border-border text-fg-subtle truncate max-w-full">
                       {profile.industry}
                     </span>
                   )}
