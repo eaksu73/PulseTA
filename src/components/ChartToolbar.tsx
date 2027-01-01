@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowLeft,
   Calendar,
   CalendarRange,
   CandlestickChart,
@@ -55,6 +56,8 @@ interface ChartToolbarProps {
   onToggleCompareNormalized?: () => void;
   onShareWorkspace?: () => void;
   shareCopied?: boolean;
+  canGoBackView?: boolean;
+  onPreviousView?: () => void;
   onExportCsv: () => void;
   onResetView: () => void;
 }
@@ -131,6 +134,8 @@ export function ChartToolbar({
   onToggleCompareNormalized,
   onShareWorkspace,
   shareCopied = false,
+  canGoBackView = false,
+  onPreviousView,
   onExportCsv,
   onResetView,
 }: ChartToolbarProps) {
@@ -238,6 +243,7 @@ export function ChartToolbar({
     priceScaleMode === 'log' ||
     rangeSelectMode ||
     Boolean(compareSymbol) ||
+    Boolean(canGoBackView) ||
     (indicatorsHidden && activeIndicatorCount > 0);
 
   const rangePills = (compact = false) => (
@@ -298,6 +304,22 @@ export function ChartToolbar({
 
   const utilityButtons = (
     <div className="flex items-center gap-1 shrink-0">
+      {onPreviousView && (
+        <button
+          type="button"
+          disabled={!canGoBackView}
+          onClick={onPreviousView}
+          aria-label="Previous chart view"
+          title={canGoBackView ? 'Return to previous chart view (Alt+←)' : 'No previous chart view'}
+          className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors ${
+            canGoBackView
+              ? 'text-accent bg-accent-soft/70 hover:bg-accent-soft'
+              : 'text-fg-subtle/40 cursor-not-allowed'
+          }`}
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onResetView}
@@ -752,6 +774,20 @@ export function ChartToolbar({
                 </button>
 
                 <div className="h-px bg-border my-1.5" />
+
+                {canGoBackView && onPreviousView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPreviousView();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full min-h-[46px] px-3 rounded-xl flex items-center gap-2.5 text-sm font-semibold text-accent hover:bg-accent-soft/60 text-left transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Previous Chart View</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

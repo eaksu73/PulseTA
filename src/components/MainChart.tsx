@@ -21,7 +21,7 @@ import {
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
-import { EyeOff, Settings2, Undo2, X } from 'lucide-react';
+import { ArrowLeft, EyeOff, Settings2, Undo2, X } from 'lucide-react';
 import type {
   ActiveIndicator,
   Bar,
@@ -49,6 +49,12 @@ import {
 } from '../utils/format';
 import { DrawingOverlay, type CloudSeriesData } from './DrawingOverlay';
 import { InfoTooltip } from './InfoTooltip';
+import {
+  computeFocusLogicalRange,
+  resolveVisiblePatterns,
+  type SignalInspectionTarget,
+  type ViewportCommand,
+} from '../utils/viewHistory';
 
 export interface CompareSeriesData {
   symbol: string;
@@ -97,8 +103,11 @@ interface MainChartProps {
   showEvents?: boolean;
   events?: MarketEvent[];
   earningsEvents?: EarningsEvent[];
-  focusTime: number | null;
-  focusSeq?: number;
+  viewportCommand?: ViewportCommand | null;
+  inspectedPattern?: PatternMatch | null;
+  inspectionTarget?: SignalInspectionTarget | null;
+  onReturnFromInspection?: () => void;
+  onKeepInspectionView?: () => void;
   volumeProfile: VolumeProfileBucket[] | null;
   vpIndicator?: ActiveIndicator | null;
   plottedPriceLines?: PlottedPriceLine[];
@@ -168,8 +177,11 @@ export function MainChart({
   showEvents = true,
   events = [],
   earningsEvents = [],
-  focusTime,
-  focusSeq = 0,
+  viewportCommand = null,
+  inspectedPattern = null,
+  inspectionTarget = null,
+  onReturnFromInspection,
+  onKeepInspectionView,
   volumeProfile,
   vpIndicator = null,
   plottedPriceLines = [],
@@ -222,6 +234,7 @@ export function MainChart({
   const currentDatasetKeyRef = useRef<string>(datasetKey);
   currentDatasetKeyRef.current = datasetKey;
   const lastFirstTimeRef = useRef<number | null>(null);
+  const lastHandledCmdSeqRef = useRef<number>(0);
   const hasFittedRef = useRef<boolean>(false);
   const suppressRangeSyncRef = useRef<boolean>(false);
   const compareSymbol = compare?.symbol || '';
@@ -662,13 +675,13 @@ export function MainChart({
         cmpScaleIdRef.current = null;
       }
 
-      // Candlestick pattern markers
+      // Candlestick pattern markers (supports single-signal temporary inspection preview)
       const upColor = theme === 'dark' ? '#22c55e' : '#16a34a';
       const downColor = theme === 'dark' ? '#ef4444' : '#dc2626';
+      const visiblePatterns = resolveVisiblePatterns(patterns, showPatterns, inspectedPattern ?? null);
       const markers: SeriesMarker<Time>[] =
-        showPatterns && patterns.length > 0
-          ? (patterns
-              .slice(-40)
+        visiblePatterns.length > 0
+          ? (visiblePatterns
               .map((pm) => ({
                 time: pm.time as Time,
                 position: pm.direction === 'bullish' ? 'belowBar' : 'aboveBar',
@@ -714,7 +727,7 @@ export function MainChart({
       suppressRangeSyncRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, compare, chartType, theme, showVolumeOverlay, priceHint]);
+  }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, inspectedPattern, compare, chartType, theme, showVolumeOverlay, priceHint]);
 
   // Apply one-click plotted price lines (S/R, Pivots, Analyst PT bands) without touching overlays
   useEffect(() => {
@@ -999,23 +1012,29 @@ export function MainChart({
     };
   }, [pinnedEvents, chartState.chart]);
 
-  // Scroll to specific timestamp when user clicks a pattern in drawer (rAF handles mobile tab unhide)
+  // One-shot viewport command (focus signal or restore range); guarded by seq so background
+  // bars updates (warmup prefetch / backfill / live refresh) never re-snap the chart.
   useEffect(() => {
     const chart = aliveChartRef.current;
-    if (!focusTime || !chart || bars.length === 0) return;
+    if (!viewportCommand || !chart || bars.length === 0) return;
+    if (viewportCommand.seq === lastHandledCmdSeqRef.current) return;
+    lastHandledCmdSeqRef.current = viewportCommand.seq;
     const raf = requestAnimationFrame(() => {
       if (!aliveChartRef.current) return;
-      const idx = bars.findIndex((b) => b.time >= focusTime);
-      if (idx >= 0) {
-        const span = isMobile ? 32 : 45;
-        aliveChartRef.current.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, idx - span / 2),
-          to: Math.min(bars.length - 1 + 4, idx + span / 2),
-        });
+      if (viewportCommand.kind === 'restore') {
+        const { from, to } = viewportCommand.range;
+        if (Number.isFinite(from) && Number.isFinite(to) && to > from) {
+          aliveChartRef.current.timeScale().setVisibleLogicalRange({ from, to } as LogicalRange);
+        }
+        return;
+      }
+      const nextRange = computeFocusLogicalRange(bars, viewportCommand, isMobile);
+      if (nextRange) {
+        aliveChartRef.current.timeScale().setVisibleLogicalRange(nextRange as LogicalRange);
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [focusTime, focusSeq, bars, isMobile]);
+  }, [viewportCommand, bars, isMobile]);
 
   const showModeHud = !isDesktop && (activeTool !== 'cursor' || rangeSelectMode);
   const modeHint = rangeSelectMode
@@ -1276,6 +1295,55 @@ export function MainChart({
           </div>
         )}
       </div>
+
+      {/* Floating Signal Inspection Return Bar */}
+      {inspectionTarget && !showModeHud && (
+        <div
+          style={{ bottom: showTimeAxis ? 54 : 14 }}
+          className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-accent/45 shadow-xl text-[11px] max-w-[calc(100%-24px)]"
+        >
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              inspectionTarget.direction === 'bullish'
+                ? 'bg-bull'
+                : inspectionTarget.direction === 'bearish'
+                  ? 'bg-bear'
+                  : 'bg-warn'
+            }`}
+          />
+          <span className="text-fg font-semibold truncate">{inspectionTarget.label}</span>
+          {inspectionTarget.subLabel && (
+            <span className="hidden sm:inline text-fg-subtle font-mono text-[10px] shrink-0">
+              {inspectionTarget.subLabel}
+            </span>
+          )}
+          {onReturnFromInspection && (
+            <button
+              type="button"
+              data-testid="inspection-back-btn"
+              onClick={onReturnFromInspection}
+              aria-label="Back to previous view"
+              title="Restore previous chart view and signal preview (Esc)"
+              className="h-7 px-2.5 rounded-full bg-accent hover:bg-accent/90 text-white font-semibold flex items-center gap-1 shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>Back</span>
+            </button>
+          )}
+          {onKeepInspectionView && (
+            <button
+              type="button"
+              data-testid="inspection-keep-btn"
+              onClick={onKeepInspectionView}
+              aria-label="Keep current view"
+              title="Keep this chart position and clear preview"
+              className="h-7 px-2 rounded-full bg-surface-2 hover:bg-surface-hover text-fg-muted hover:text-fg font-medium shrink-0 transition-colors"
+            >
+              Keep
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Floating Active Tool / Range HUD (mobile & tablet) */}
       {showModeHud && (

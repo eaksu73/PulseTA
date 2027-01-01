@@ -146,7 +146,10 @@ interface AnalysisDrawerProps {
   watchlistQuotes: MiniQuote[];
   activeSymbol: string;
   onClose: () => void;
-  onFocusPattern: (time: number) => void;
+  onInspectPattern: (pattern: PatternMatch, scrollTop: number) => void;
+  onInspectDivergence: (divergence: DivergenceSignal, scrollTop: number) => void;
+  activeInspectedSignalId?: string | null;
+  restoreSignalsScroll?: { seq: number; top: number } | null;
   onSelectSymbol: (symbol: string) => void;
   onRemoveWatch: (symbol: string) => void;
   onRetryFundamentals: () => void;
@@ -290,7 +293,10 @@ export function AnalysisDrawer({
   watchlistQuotes,
   activeSymbol,
   onClose,
-  onFocusPattern,
+  onInspectPattern,
+  onInspectDivergence,
+  activeInspectedSignalId = null,
+  restoreSignalsScroll = null,
   onSelectSymbol,
   onRemoveWatch,
   onRetryFundamentals,
@@ -329,6 +335,21 @@ export function AnalysisDrawer({
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const sizeBtnRef = useRef<HTMLButtonElement | null>(null);
   const sizeMenuRef = useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastRestoredScrollSeqRef = useRef<number>(0);
+
+  // Restore Signals scroll position when returning from signal inspection on mobile/tablet
+  useEffect(() => {
+    if (!open || tab !== 'signals' || !restoreSignalsScroll) return;
+    if (restoreSignalsScroll.seq === lastRestoredScrollSeqRef.current) return;
+    lastRestoredScrollSeqRef.current = restoreSignalsScroll.seq;
+    const raf = requestAnimationFrame(() => {
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTop = restoreSignalsScroll.top;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, tab, restoreSignalsScroll]);
 
   // Re-clamp docked width when the browser window shrinks
   useEffect(() => {
@@ -614,6 +635,7 @@ export function AnalysisDrawer({
 
   const bodyEl = (
       <div
+        ref={bodyScrollRef}
         className="analysis-drawer-body flex-1 overflow-y-auto p-3.5 space-y-4"
         data-text-size={mode === 'inline' ? undefined : textSize}
       >
@@ -1140,12 +1162,17 @@ export function AnalysisDrawer({
                 <div className="space-y-1.5">
                   {divergences.map((d) => {
                     const isBull = d.direction === 'bullish';
+                    const isActive = activeInspectedSignalId === `div_${d.id}`;
                     return (
                       <button
                         key={d.id}
                         type="button"
-                        onClick={() => onFocusPattern(d.endTime)}
-                        className="w-full text-left rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border px-2.5 py-1.5 transition-colors"
+                        onClick={() => onInspectDivergence(d, bodyScrollRef.current?.scrollTop ?? 0)}
+                        className={`w-full text-left rounded-lg border px-2.5 py-1.5 transition-colors ${
+                          isActive
+                            ? 'bg-accent-soft/40 border-accent/60'
+                            : 'bg-surface-2/50 hover:bg-surface-hover border-border'
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
@@ -1395,19 +1422,25 @@ export function AnalysisDrawer({
                     .filter((p) => p.reliability >= patternMinStars)
                     .reverse()
                     .slice(0, 12)
-                    .map((p, idx) => (
+                    .map((p, idx) => {
+                      const isActive = activeInspectedSignalId === `pat_${p.time}_${p.name}`;
+                      return (
                       <div
                         key={`${p.time}-${p.name}-${idx}`}
                         role="button"
                         tabIndex={0}
-                        onClick={() => onFocusPattern(p.time)}
+                        onClick={() => onInspectPattern(p, bodyScrollRef.current?.scrollTop ?? 0)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            onFocusPattern(p.time);
+                            onInspectPattern(p, bodyScrollRef.current?.scrollTop ?? 0);
                           }
                         }}
-                        className={`group w-full text-left px-2.5 ${touchFriendly ? 'py-2.5' : 'py-2'} rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60`}
+                        className={`group w-full text-left px-2.5 ${touchFriendly ? 'py-2.5' : 'py-2'} rounded-lg border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                          isActive
+                            ? 'bg-accent-soft/40 border-accent/60'
+                            : 'bg-surface-2/50 hover:bg-surface-hover border-border'
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 min-w-0">
@@ -1436,7 +1469,8 @@ export function AnalysisDrawer({
                           <span className="font-mono">★{p.reliability}</span>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                 </div>
               )}
             </div>

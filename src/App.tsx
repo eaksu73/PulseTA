@@ -7,11 +7,13 @@ import type {
   ChartPayload,
   ChartType,
   ComputedIndicator,
+  DivergenceSignal,
   DrawingObject,
   DrawingTool,
   FundamentalsPayload,
   IndicatorDef,
   MiniQuote,
+  PatternMatch,
   PivotMethod,
   TechnicalSummary,
   TimeRangeSelection,
@@ -58,6 +60,22 @@ import {
 import { exportBarsToCsv, formatRelativeTime } from './utils/format';
 import { decodeWorkspaceShareHash, encodeWorkspaceShareHash } from './utils/workspaceUrl';
 import { evaluateAlertsForSymbol, formatAlertLabel } from './utils/alerts';
+import {
+  computeTabHistoryAction,
+  enterSignalInspection,
+  popViewHistory,
+  pushViewHistory,
+  resolveVisibleDivergences,
+  shiftLogicalRange,
+  shiftViewHistory,
+  type IndicatorUndoSnapshot,
+  type LogicalViewRange,
+  type PulsetaHistoryState,
+  type SignalInspectionSnapshot,
+  type SignalInspectionState,
+  type ViewHistoryEntry,
+  type ViewportCommand,
+} from './utils/viewHistory';
 import { TopBar } from './components/TopBar';
 import { ChartToolbar } from './components/ChartToolbar';
 import { DrawingRail } from './components/DrawingRail';
@@ -217,8 +235,15 @@ export function App() {
   const [drawerTextSizePref, setDrawerTextSizePref] = useState<DrawerTextSize>(() =>
     readStorage('pulseta:drawerTextSize', 'comfortable'),
   );
-  const [focusTime, setFocusTime] = useState<number | null>(null);
-  const [focusSeq, setFocusSeq] = useState<number>(0);
+  const [inspection, setInspection] = useState<SignalInspectionState | null>(null);
+  const [viewportCommand, setViewportCommand] = useState<ViewportCommand | null>(null);
+  const viewportCmdSeqRef = useRef<number>(0);
+  const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
+  const [restoreSignalsScroll, setRestoreSignalsScroll] = useState<{ seq: number; top: number } | null>(null);
+  const restoreScrollSeqRef = useRef<number>(0);
+  const prevFirstBarRef = useRef<{ datasetKey: string; firstTime: number } | null>(null);
+  const navDepthRef = useRef<number>(0);
+  const pendingSilentPopRef = useRef<number>(0);
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
   const [timeSelection, setTimeSelection] = useState<TimeRangeSelection | null>(null);
 
@@ -242,7 +267,11 @@ export function App() {
   });
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [selectedDrawingAnchor, setSelectedDrawingAnchor] = useState<{ x: number; y: number } | null>(null);
-  const [lastClearedDrawings, setLastClearedDrawings] = useState<{ symbol: string; items: DrawingObject[] } | null>(null);
+  const [pendingUndo, setPendingUndo] = useState<
+    | { kind: 'drawings'; symbol: string; items: DrawingObject[] }
+    | { kind: 'indicators'; snapshot: IndicatorUndoSnapshot }
+    | null
+  >(null);
 
   const [watchlist, setWatchlist] = useState<string[]>(() => readStorage('pulseta:watchlist', DEFAULT_WATCHLIST));
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readStorage('pulseta:recentSearches', []));
@@ -581,9 +610,11 @@ export function App() {
   const showToast = useCallback(
     (kind: 'info' | 'alert' | 'undo', text: string, subText?: string, durationMs = 4200) => {
       if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+      if (kind !== 'undo') setPendingUndo(null);
       setToast({ id: Date.now(), kind, text, subText });
       toastTimerRef.current = window.setTimeout(() => {
         setToast(null);
+        if (kind === 'undo') setPendingUndo(null);
       }, durationMs);
     },
     [],
@@ -856,7 +887,17 @@ export function App() {
           setLoadedDatasetKey(`${sym}|${rng}|${iv}|${reqId}`);
           setInitialStartTime(data.bars[0]?.time ?? null);
           setVisibleRange(null);
-          setFocusTime(null);
+          if (
+            navStateRef.current.inspection != null &&
+            navStateRef.current.mobileTab === 'chart' &&
+            !navStateRef.current.tabletDrawerOpen &&
+            navDepthRef.current > 0
+          ) {
+            popNavHistorySilently(navDepthRef.current);
+          }
+          setInspection(null);
+          setViewportCommand(null);
+          setViewHistory([]);
           setTimeSelection(null);
           setPayload(data);
 
@@ -1144,16 +1185,95 @@ export function App() {
     [],
   );
 
+  const pushNavHistory = useCallback((state: PulsetaHistoryState) => {
+    try {
+      window.history.pushState(state, '');
+      navDepthRef.current = state.depth;
+    } catch {
+      // ignore in restricted file:// or sandboxed environments
+    }
+  }, []);
+
+  const replaceNavHistory = useCallback((state: PulsetaHistoryState) => {
+    try {
+      window.history.replaceState(state, '');
+      navDepthRef.current = state.depth;
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const popNavHistorySilently = useCallback((steps: number) => {
+    if (steps <= 0 || navDepthRef.current <= 0) return;
+    const actual = Math.min(steps, navDepthRef.current);
+    navDepthRef.current -= actual;
+    pendingSilentPopRef.current += 1;
+    try {
+      window.history.go(-actual);
+    } catch {
+      pendingSilentPopRef.current = Math.max(0, pendingSilentPopRef.current - 1);
+    }
+  }, []);
+
+  // Tag initial history entry at depth 0 without changing the URL (preserves #ws=... & file://)
+  useEffect(() => {
+    try {
+      const cur =
+        window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+      window.history.replaceState({ ...cur, pulsetaNav: 'chart', depth: 0 }, '');
+      navDepthRef.current = 0;
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const selectMobileTab = useCallback(
+    (nextTab: MobileTabId) => {
+      if (nextTab === mobileTab) return;
+      const action = computeTabHistoryAction(navDepthRef.current, mobileTab, nextTab);
+      if (inspection && nextTab !== 'chart') {
+        setInspection(null);
+      }
+      setMobileTab(nextTab);
+      if (action.type === 'push') pushNavHistory(action.state);
+      else if (action.type === 'replace') replaceNavHistory(action.state);
+      else if (action.type === 'pop') popNavHistorySilently(action.steps);
+    },
+    [mobileTab, inspection, pushNavHistory, replaceNavHistory, popNavHistorySilently],
+  );
+
+  const openTabletDrawer = useCallback(
+    (tab?: AnalysisTabId) => {
+      if (tab) setDrawerTab(tab);
+      if (!tabletDrawerOpen) {
+        setTabletDrawerOpen(true);
+        if (navDepthRef.current === 0) {
+          pushNavHistory({ pulsetaNav: 'drawer', depth: 1 });
+        }
+      }
+    },
+    [tabletDrawerOpen, pushNavHistory],
+  );
+
+  const closeTabletDrawer = useCallback(() => {
+    if (!tabletDrawerOpen) return;
+    setTabletDrawerOpen(false);
+    if (navDepthRef.current > 0) {
+      popNavHistorySilently(navDepthRef.current);
+    }
+  }, [tabletDrawerOpen, popNavHistorySilently]);
+
   const handleOpenAnalysts = useCallback(() => {
     setCompanySubTab('analysts');
     if (isMobile) {
-      setMobileTab('company');
-    } else {
-      if (isDesktop) setDesktopDrawerOpen(true);
-      else setTabletDrawerOpen(true);
+      selectMobileTab('company');
+    } else if (isDesktop) {
+      setDesktopDrawerOpen(true);
       setDrawerTab('company');
+    } else {
+      openTabletDrawer('company');
     }
-  }, [isMobile, isDesktop]);
+  }, [isMobile, isDesktop, selectMobileTab, openTabletDrawer]);
 
   const initialStartIdx = useMemo(() => {
     if (initialStartTime == null || !bars.length) return 0;
@@ -1241,6 +1361,32 @@ export function App() {
       return null;
     }
   }, []);
+
+  // Shift stored inspection & view-history logical indices whenever warmup or left-edge backfill
+  // prepends older bars onto the active dataset (immune to React state updater batching).
+  useEffect(() => {
+    if (!datasetKey || !bars.length) return;
+    const curFirst = bars[0].time;
+    const prev = prevFirstBarRef.current;
+    if (prev && prev.datasetKey === datasetKey && curFirst < prev.firstTime) {
+      const prepended = bars.findIndex((b) => b.time >= prev.firstTime);
+      if (prepended > 0) {
+        setInspection((cur) =>
+          cur && cur.snapshot.datasetKey === datasetKey
+            ? {
+                ...cur,
+                snapshot: {
+                  ...cur.snapshot,
+                  logicalRange: shiftLogicalRange(cur.snapshot.logicalRange, prepended),
+                },
+              }
+            : cur,
+        );
+        setViewHistory((cur) => shiftViewHistory(cur, datasetKey, prepended));
+      }
+    }
+    prevFirstBarRef.current = { datasetKey, firstTime: curFirst };
+  }, [datasetKey, bars]);
 
   // Automated TA Analytics (Technical Consensus uses stationary 2Y daily history)
   const patterns = useMemo(() => detectCandlestickPatterns(timeframeBars), [timeframeBars]);
@@ -1475,7 +1621,23 @@ export function App() {
     setIndicatorsHidden(false);
   };
 
+  const captureIndicatorSnapshot = (label: string): IndicatorUndoSnapshot => ({
+    label,
+    indicators: indicators.map((a) => ({ ...a, params: { ...a.params } })),
+    indicatorsHidden,
+    chartType,
+    priceScaleMode,
+    showEvents,
+  });
+
   const handleRemoveIndicator = (uid: string) => {
+    const removed = indicators.find((a) => a.uid === uid);
+    if (removed) {
+      const def = INDICATOR_MAP.get(removed.id);
+      const snap = captureIndicatorSnapshot(def?.shortName || def?.name || 'indicator');
+      setPendingUndo({ kind: 'indicators', snapshot: snap });
+      showToast('undo', `Removed ${snap.label}`, undefined, 7000);
+    }
     const remainingVisible = indicators.filter((a) => a.uid !== uid && a.visible).length;
     setIndicators((prev) => prev.filter((a) => a.uid !== uid));
     if (remainingVisible === 0) setIndicatorsHidden(false);
@@ -1486,9 +1648,12 @@ export function App() {
   };
 
   const handleApplyPreset = (preset: 'trend' | 'momentum' | 'volatility' | 'clear') => {
+    const snap = captureIndicatorSnapshot(preset === 'clear' ? 'clear indicators' : `${preset} preset`);
+    setPendingUndo({ kind: 'indicators', snapshot: snap });
     setIndicatorsHidden(false);
     if (preset === 'clear') {
       setIndicators([]);
+      showToast('undo', 'Cleared all indicators', undefined, 7000);
       return;
     }
     const stamp = Date.now();
@@ -1516,6 +1681,7 @@ export function App() {
       ]);
     }
     setIndicatorsOpen(false);
+    showToast('undo', `Applied ${preset} preset`, undefined, 7000);
   };
 
   const currentDrawings = drawingsBySymbol[symbol] || [];
@@ -1553,19 +1719,28 @@ export function App() {
   const handleClearDrawings = () => {
     const items = drawingsBySymbol[symbol] || [];
     if (!items.length) return;
-    setLastClearedDrawings({ symbol, items });
+    setPendingUndo({ kind: 'drawings', symbol, items });
     setSelectedDrawingId(null);
     setSelectedDrawingAnchor(null);
     setDrawingsBySymbol((prev) => ({ ...prev, [symbol]: [] }));
     showToast('undo', `Cleared ${items.length} drawing${items.length === 1 ? '' : 's'}`, undefined, 6000);
   };
-  const handleUndoClearDrawings = () => {
-    if (!lastClearedDrawings) return;
-    setDrawingsBySymbol((prev) => ({
-      ...prev,
-      [lastClearedDrawings.symbol]: [...lastClearedDrawings.items, ...(prev[lastClearedDrawings.symbol] || [])],
-    }));
-    setLastClearedDrawings(null);
+  const handlePerformUndo = () => {
+    if (!pendingUndo) return;
+    if (pendingUndo.kind === 'drawings') {
+      setDrawingsBySymbol((prev) => ({
+        ...prev,
+        [pendingUndo.symbol]: [...pendingUndo.items, ...(prev[pendingUndo.symbol] || [])],
+      }));
+    } else {
+      const snap = pendingUndo.snapshot;
+      setIndicators(snap.indicators.map((a) => ({ ...a, params: { ...a.params } })));
+      setIndicatorsHidden(snap.indicatorsHidden);
+      setChartType(snap.chartType);
+      setPriceScaleMode(snap.priceScaleMode);
+      setShowEvents(snap.showEvents);
+    }
+    setPendingUndo(null);
     setToast(null);
   };
 
@@ -1611,6 +1786,8 @@ export function App() {
   };
 
   const handleApplyLayout = (layout: SavedLayout) => {
+    const snap = captureIndicatorSnapshot(`layout "${layout.name}"`);
+    setPendingUndo({ kind: 'indicators', snapshot: snap });
     setIndicatorsHidden(false);
     setChartType(layout.chartType);
     setPriceScaleMode(layout.priceScaleMode);
@@ -1623,7 +1800,7 @@ export function App() {
       })),
     );
     setIndicatorsOpen(false);
-    showToast('info', `Applied layout "${layout.name}"`);
+    showToast('undo', `Applied layout "${layout.name}"`, undefined, 7000);
   };
 
   const handleDeleteLayout = (id: string) => {
@@ -1707,21 +1884,280 @@ export function App() {
     return { symbol: compareSymbol, color, bars: comparePayload.bars, normalized: compareNormalized };
   }, [compareSymbol, comparePayload, overlays, compareNormalized]);
 
-  // Escape key returns to crosshair mode / cancels range select / clears selection
+  const captureCurrentLogicalRange = useCallback((): LogicalViewRange | null => {
+    const live = getMainLogicalRange();
+    if (live && Number.isFinite(live.from) && Number.isFinite(live.to) && live.to > live.from) {
+      return { from: live.from, to: live.to };
+    }
+    if (visibleRange && Number.isFinite(visibleRange.from) && Number.isFinite(visibleRange.to) && visibleRange.to > visibleRange.from) {
+      return { from: visibleRange.from, to: visibleRange.to };
+    }
+    return null;
+  }, [getMainLogicalRange, visibleRange]);
+
+  const applyLogicalRangeNow = useCallback((targetRange: LogicalViewRange) => {
+    const entry = chartsRef.current.get('main');
+    if (entry?.chart) {
+      try {
+        entry.chart.timeScale().setVisibleLogicalRange(targetRange as LogicalRange);
+        return;
+      } catch {
+        // fall through to viewportCommand fallback
+      }
+    }
+    setViewportCommand({ seq: ++viewportCmdSeqRef.current, kind: 'restore', range: targetRange });
+  }, []);
+
+  const canGoBackView = useMemo(
+    () => viewHistory.some((e) => e.datasetKey === datasetKey),
+    [viewHistory, datasetKey],
+  );
+
+  const returnFromInspection = useCallback(
+    (fromPopstate = false) => {
+      if (!inspection) return;
+      const snap = inspection.snapshot;
+      setInspection(null);
+      // Restore range synchronously BEFORE mobile CSS hides <main>
+      if (snap.datasetKey === datasetKey && snap.logicalRange) {
+        applyLogicalRangeNow(snap.logicalRange);
+      }
+      if (isMobile) {
+        setMobileTab(snap.fromMobileTab === 'chart' ? 'signals' : snap.fromMobileTab);
+        setRestoreSignalsScroll({ seq: ++restoreScrollSeqRef.current, top: snap.signalsScrollTop });
+      } else if (isTablet) {
+        setDrawerTab(snap.fromDrawerTab);
+        setTabletDrawerOpen(true);
+        setRestoreSignalsScroll({ seq: ++restoreScrollSeqRef.current, top: snap.signalsScrollTop });
+      }
+      // Keep browser history synchronized (mobile/tablet: Depth 2 -> Depth 1 Signals; desktop: Depth 1 -> Depth 0)
+      if (!fromPopstate) {
+        popNavHistorySilently(1);
+      }
+    },
+    [inspection, datasetKey, applyLogicalRangeNow, isMobile, isTablet, popNavHistorySilently],
+  );
+
+  const handleReturnFromInspection = useCallback(() => {
+    returnFromInspection(false);
+  }, [returnFromInspection]);
+
+  const handleKeepInspectionView = useCallback(() => {
+    if (inspection?.snapshot.logicalRange && inspection.snapshot.datasetKey === datasetKey) {
+      setViewHistory((prev) =>
+        pushViewHistory(prev, {
+          datasetKey,
+          range: inspection.snapshot.logicalRange!,
+          label: 'Before signal',
+        }),
+      );
+    }
+    setViewportCommand(null);
+    setInspection(null);
+    if (navDepthRef.current > 0) {
+      popNavHistorySilently(navDepthRef.current);
+    }
+  }, [inspection, datasetKey, popNavHistorySilently]);
+
+  // Browser / hardware Back button integration (Depth 2 inspect -> Depth 1 Signals/drawer -> Depth 0 Chart -> exit)
+  const navStateRef = useRef({
+    inspection,
+    isMobile,
+    isTablet,
+    mobileTab,
+    tabletDrawerOpen,
+    returnFromInspection,
+  });
+  navStateRef.current = {
+    inspection,
+    isMobile,
+    isTablet,
+    mobileTab,
+    tabletDrawerOpen,
+    returnFromInspection,
+  };
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      if (pendingSilentPopRef.current > 0) {
+        pendingSilentPopRef.current -= 1;
+        return;
+      }
+      const nextDepth =
+        e.state && typeof e.state === 'object' && typeof e.state.depth === 'number'
+          ? e.state.depth
+          : 0;
+      navDepthRef.current = nextDepth;
+      const cur = navStateRef.current;
+      if (cur.inspection != null) {
+        cur.returnFromInspection(true);
+      } else if (cur.isMobile && cur.mobileTab !== 'chart') {
+        if (nextDepth === 0) {
+          setMobileTab('chart');
+        } else if (
+          e.state?.tab === 'summary' ||
+          e.state?.tab === 'signals' ||
+          e.state?.tab === 'stats' ||
+          e.state?.tab === 'company' ||
+          e.state?.tab === 'watchlist'
+        ) {
+          setMobileTab(e.state.tab);
+        }
+      } else if (cur.isTablet && cur.tabletDrawerOpen && nextDepth === 0) {
+        setTabletDrawerOpen(false);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handlePreviousView = useCallback(() => {
+    if (inspection) {
+      handleReturnFromInspection();
+      return;
+    }
+    const { entry, nextStack } = popViewHistory(viewHistory, datasetKey);
+    setViewHistory(nextStack);
+    if (entry) {
+      applyLogicalRangeNow(entry.range);
+    }
+  }, [inspection, handleReturnFromInspection, viewHistory, datasetKey, applyLogicalRangeNow]);
+
+  const handleResetView = useCallback(() => {
+    const curRange = captureCurrentLogicalRange();
+    if (curRange && bars.length > 0) {
+      const hasIchimoku = overlays.some((ov) => Boolean(ov.cloud));
+      const fullFrom = initialStartIdx - 0.5;
+      const fullTo = bars.length - 0.5 + (hasIchimoku ? 28 : 5);
+      const isModified = Math.abs(curRange.from - fullFrom) > 1.5 || Math.abs(curRange.to - fullTo) > 1.5;
+      if (isModified) {
+        setViewHistory((prev) =>
+          pushViewHistory(prev, { datasetKey, range: curRange, label: 'Before reset' }),
+        );
+      }
+    }
+    const hadInspection = Boolean(inspection);
+    setInspection(null);
+    setResetSignal((n) => n + 1);
+    if (hadInspection && mobileTab === 'chart' && !tabletDrawerOpen && navDepthRef.current > 0) {
+      popNavHistorySilently(navDepthRef.current);
+    }
+  }, [captureCurrentLogicalRange, bars.length, overlays, initialStartIdx, datasetKey, inspection, mobileTab, tabletDrawerOpen, popNavHistorySilently]);
+
+  const handleInspectPattern = (p: PatternMatch, scrollTop: number) => {
+    const alreadyInspecting = Boolean(inspection && inspection.snapshot.datasetKey === datasetKey);
+    const snapshot: SignalInspectionSnapshot = {
+      datasetKey,
+      logicalRange: captureCurrentLogicalRange(),
+      fromMobileTab: mobileTab,
+      fromTabletDrawerOpen: tabletDrawerOpen,
+      fromDrawerTab: drawerTab,
+      signalsScrollTop: scrollTop,
+    };
+    const subLabel = new Date(p.time * 1000).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+    setInspection((prev) =>
+      enterSignalInspection(prev, snapshot, {
+        kind: 'pattern',
+        id: `pat_${p.time}_${p.name}`,
+        label: p.name,
+        subLabel,
+        direction: p.direction,
+        time: p.time,
+        pattern: p,
+      }),
+    );
+    if (!alreadyInspecting) {
+      pushNavHistory({ pulsetaNav: 'inspect', depth: navDepthRef.current >= 1 ? 2 : 1 });
+    }
+    setActiveTool('cursor');
+    setRangeSelectMode(false);
+    setViewportCommand({ seq: ++viewportCmdSeqRef.current, kind: 'focus', time: p.time });
+    // Bypass selectMobileTab/closeTabletDrawer so Depth 1 (Signals/drawer) stays intact under Depth 2 (inspect)
+    if (isMobile) setMobileTab('chart');
+    if (isTablet) setTabletDrawerOpen(false);
+  };
+
+  const handleInspectDivergence = (d: DivergenceSignal, scrollTop: number) => {
+    const alreadyInspecting = Boolean(inspection && inspection.snapshot.datasetKey === datasetKey);
+    const snapshot: SignalInspectionSnapshot = {
+      datasetKey,
+      logicalRange: captureCurrentLogicalRange(),
+      fromMobileTab: mobileTab,
+      fromTabletDrawerOpen: tabletDrawerOpen,
+      fromDrawerTab: drawerTab,
+      signalsScrollTop: scrollTop,
+    };
+    const subLabel = new Date(d.endTime * 1000).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+    setInspection((prev) =>
+      enterSignalInspection(prev, snapshot, {
+        kind: 'divergence',
+        id: `div_${d.id}`,
+        label: `${d.indicator} ${d.direction === 'bullish' ? 'Bull' : 'Bear'} Div`,
+        subLabel,
+        direction: d.direction,
+        time: d.endTime,
+        startTime: d.startTime,
+        divergence: d,
+      }),
+    );
+    if (!alreadyInspecting) {
+      pushNavHistory({ pulsetaNav: 'inspect', depth: navDepthRef.current >= 1 ? 2 : 1 });
+    }
+    setActiveTool('cursor');
+    setRangeSelectMode(false);
+    setViewportCommand({
+      seq: ++viewportCmdSeqRef.current,
+      kind: 'focus',
+      time: d.endTime,
+      startTime: d.startTime,
+    });
+    if (isMobile) setMobileTab('chart');
+    if (isTablet) setTabletDrawerOpen(false);
+  };
+
+  // Keyboard shortcuts: Escape (cancel mode / return from signal inspection) & Alt+ArrowLeft (Previous View)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (activeTool !== 'cursor') {
-        setActiveTool('cursor');
-      } else if (rangeSelectMode) {
-        setRangeSelectMode(false);
-      } else if (timeSelection) {
-        setTimeSelection(null);
+      if (e.key === 'Escape') {
+        if (activeTool !== 'cursor') {
+          setActiveTool('cursor');
+        } else if (rangeSelectMode) {
+          setRangeSelectMode(false);
+        } else if (inspection) {
+          handleReturnFromInspection();
+        } else if (timeSelection) {
+          setTimeSelection(null);
+        }
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowLeft') {
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          active &&
+          (active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.tagName === 'SELECT' ||
+            active.isContentEditable)
+        ) {
+          return;
+        }
+        if (inspection) {
+          e.preventDefault();
+          handleReturnFromInspection();
+        } else if (canGoBackView) {
+          e.preventDefault();
+          handlePreviousView();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeTool, rangeSelectMode, timeSelection]);
+  }, [activeTool, rangeSelectMode, timeSelection, inspection, canGoBackView, handleReturnFromInspection, handlePreviousView]);
 
   const drawerOpen = isDesktop ? desktopDrawerOpen : tabletDrawerOpen;
   const sourceLabel = payload
@@ -1730,21 +2166,14 @@ export function App() {
 
   const handleToggleDrawer = () => {
     if (isDesktop) setDesktopDrawerOpen((v) => !v);
-    else setTabletDrawerOpen((v) => !v);
-  };
-
-  const handleFocusPattern = (t: number) => {
-    setShowPatterns(true);
-    setFocusTime(t);
-    setFocusSeq((n) => n + 1);
-    if (isMobile) setMobileTab('chart');
-    if (isTablet) setTabletDrawerOpen(false);
+    else if (tabletDrawerOpen) closeTabletDrawer();
+    else openTabletDrawer();
   };
 
   const handleSelectWatchSymbol = (s: string) => {
     setSymbol(s);
-    if (isMobile) setMobileTab('chart');
-    if (isTablet) setTabletDrawerOpen(false);
+    if (isMobile) selectMobileTab('chart');
+    if (isTablet) closeTabletDrawer();
   };
 
   return (
@@ -1819,18 +2248,20 @@ export function App() {
         onToggleRangeSelect={() => {
           setActiveTool('cursor');
           setRangeSelectMode((v) => !v);
-          if (isMobile) setMobileTab('chart');
+          if (isMobile) selectMobileTab('chart');
         }}
         onToggleDrawTools={() => {
           setDrawToolsOpen((v) => !v);
-          if (isMobile) setMobileTab('chart');
+          if (isMobile) selectMobileTab('chart');
         }}
         onSetCompare={(s) => setCompareSymbol(s)}
         onToggleCompareNormalized={() => setCompareNormalized((v) => !v)}
         onShareWorkspace={handleShareWorkspace}
         shareCopied={shareCopied}
+        canGoBackView={canGoBackView || Boolean(inspection)}
+        onPreviousView={handlePreviousView}
         onExportCsv={() => bars.length && exportBarsToCsv(symbol, range, interval, bars)}
-        onResetView={() => setResetSignal((n) => n + 1)}
+        onResetView={handleResetView}
       />
 
       {/* Main Workspace */}
@@ -1871,11 +2302,12 @@ export function App() {
             onClearSelection={() => setTimeSelection(null)}
             onOpenStats={() => {
               if (isMobile) {
-                setMobileTab('stats');
-              } else {
-                if (isDesktop) setDesktopDrawerOpen(true);
-                else setTabletDrawerOpen(true);
+                selectMobileTab('stats');
+              } else if (isDesktop) {
+                setDesktopDrawerOpen(true);
                 setDrawerTab('stats');
+              } else {
+                openTabletDrawer('stats');
               }
             }}
           />
@@ -1935,8 +2367,11 @@ export function App() {
                 showEvents={showEvents}
                 events={payload?.events || []}
                 earningsEvents={fundamentals?.earningsEvents || []}
-                focusTime={focusTime}
-                focusSeq={focusSeq}
+                viewportCommand={viewportCommand}
+                inspectedPattern={inspection?.target.kind === 'pattern' ? inspection.target.pattern ?? null : null}
+                inspectionTarget={inspection?.target ?? null}
+                onReturnFromInspection={handleReturnFromInspection}
+                onKeepInspectionView={handleKeepInspectionView}
                 volumeProfile={displayedVolumeProfile}
                 vpIndicator={effectiveHidden ? null : vpIndicator}
                 plottedPriceLines={plottedPriceLines}
@@ -1952,7 +2387,11 @@ export function App() {
                   setSelectedDrawingId(id);
                   setSelectedDrawingAnchor(anchor);
                 }}
-                plottedDivergences={plotDivergencesOnChart ? divergences : undefined}
+                plottedDivergences={resolveVisibleDivergences(
+                  divergences,
+                  plotDivergencesOnChart,
+                  inspection?.target.kind === 'divergence' ? inspection.target.divergence ?? null : null,
+                )}
                 isMobile={isMobile}
                 isCompact={isCompact}
                 isDesktop={isDesktop}
@@ -2054,7 +2493,7 @@ export function App() {
             mode="inline"
             isTouch={isTouch}
             activeTab={mobileTab}
-            onTabChange={(tab) => setMobileTab(tab)}
+            onTabChange={(tab) => selectMobileTab(tab)}
             companySubTab={companySubTab}
             onCompanySubTabChange={setCompanySubTab}
             quote={quote}
@@ -2089,8 +2528,11 @@ export function App() {
             isSampleSource={isSampleSource}
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
-            onClose={() => setMobileTab('chart')}
-            onFocusPattern={handleFocusPattern}
+            onClose={() => selectMobileTab('chart')}
+            onInspectPattern={handleInspectPattern}
+            onInspectDivergence={handleInspectDivergence}
+            activeInspectedSignalId={inspection?.target.id ?? null}
+            restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
@@ -2146,7 +2588,10 @@ export function App() {
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
             onClose={() => setDesktopDrawerOpen(false)}
-            onFocusPattern={handleFocusPattern}
+            onInspectPattern={handleInspectPattern}
+            onInspectDivergence={handleInspectDivergence}
+            activeInspectedSignalId={inspection?.target.id ?? null}
+            restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
@@ -2199,8 +2644,11 @@ export function App() {
             isSampleSource={isSampleSource}
             watchlistQuotes={watchlistQuotes}
             activeSymbol={symbol}
-            onClose={() => setTabletDrawerOpen(false)}
-            onFocusPattern={handleFocusPattern}
+            onClose={() => closeTabletDrawer()}
+            onInspectPattern={handleInspectPattern}
+            onInspectDivergence={handleInspectDivergence}
+            activeInspectedSignalId={inspection?.target.id ?? null}
+            restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
             onRetryFundamentals={() => loadFundamentalsForSymbol(symbol, true)}
@@ -2235,7 +2683,7 @@ export function App() {
       {/* Mobile Bottom Navigation */}
       <MobileBottomNav
         activeTab={mobileTab}
-        onSelectTab={setMobileTab}
+        onSelectTab={selectMobileTab}
         patternCount={patterns.length}
       />
 
@@ -2358,10 +2806,10 @@ export function App() {
             <span className="font-semibold">{toast.text}</span>
             {toast.subText && <span className="ml-1.5 text-fg-muted font-mono text-[11px]">{toast.subText}</span>}
           </div>
-          {toast.kind === 'undo' && lastClearedDrawings && (
+          {toast.kind === 'undo' && pendingUndo && (
             <button
               type="button"
-              onClick={handleUndoClearDrawings}
+              onClick={handlePerformUndo}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent text-white text-[11px] font-semibold shrink-0 hover:bg-accent/90"
             >
               <Undo2 className="w-3 h-3" />
@@ -2370,7 +2818,10 @@ export function App() {
           )}
           <button
             type="button"
-            onClick={() => setToast(null)}
+            onClick={() => {
+              setToast(null);
+              setPendingUndo(null);
+            }}
             aria-label="Dismiss notification"
             className="p-0.5 text-fg-subtle hover:text-fg shrink-0"
           >
