@@ -89,30 +89,62 @@ describe('State-Preserving Signal Inspection & View History', () => {
   });
 
   test('resolveVisiblePatterns shows only clicked pattern when global toggle is OFF', async () => {
-    const { resolveVisiblePatterns } = await loadTsModule('src/utils/viewHistory.ts');
+    const { resolveVisiblePatterns, addPinnedPattern, removePinnedPattern, patternKey } =
+      await loadTsModule('src/utils/viewHistory.ts');
     const patterns = Array.from({ length: 45 }, (_, i) => makePattern(i, `P${i}`));
     const oldPat = patterns[0];
+    const secondPat = patterns[2];
     const recentPat = patterns[44];
 
-    assert.deepEqual(resolveVisiblePatterns(patterns, false, null), []);
-    assert.deepEqual(resolveVisiblePatterns(patterns, false, oldPat), [oldPat]);
+    assert.deepEqual(resolveVisiblePatterns(patterns, false, [], null), []);
+    assert.deepEqual(resolveVisiblePatterns(patterns, false, [], oldPat), [oldPat]);
+
+    // Pinning patterns is additive & deduplicated
+    let pinned = addPinnedPattern([], oldPat);
+    pinned = addPinnedPattern(pinned, oldPat);
+    assert.equal(pinned.length, 1);
+    assert.deepEqual(resolveVisiblePatterns(patterns, false, pinned, secondPat), [oldPat, secondPat]);
+    pinned = removePinnedPattern(pinned, patternKey(oldPat));
+    assert.equal(pinned.length, 0);
 
     // When showPatterns is ON, last 40 are shown; inspecting an older pattern appends it without dupes
-    const onWithOld = resolveVisiblePatterns(patterns, true, oldPat);
+    const onWithOld = resolveVisiblePatterns(patterns, true, [], oldPat);
     assert.equal(onWithOld.length, 41);
     assert.equal(onWithOld[onWithOld.length - 1].name, 'P0');
 
-    const onWithRecent = resolveVisiblePatterns(patterns, true, recentPat);
+    const onWithRecent = resolveVisiblePatterns(patterns, true, [], recentPat);
     assert.equal(onWithRecent.length, 40);
   });
 
-  test('resolveVisibleDivergences shows only clicked divergence when Plot is OFF', async () => {
-    const { resolveVisibleDivergences } = await loadTsModule('src/utils/viewHistory.ts');
-    const divs = [makeDiv('d1', 10, 25), makeDiv('d2', 40, 60)];
+  test('resolveVisibleDivergences supports additive pinning, inspection, Back, and removal', async () => {
+    const { resolveVisibleDivergences, addPinnedDivergence, removePinnedDivergence } =
+      await loadTsModule('src/utils/viewHistory.ts');
+    const d1 = makeDiv('d1', 10, 25);
+    const d2 = makeDiv('d2', 40, 60);
+    const divs = [d1, d2];
 
-    assert.equal(resolveVisibleDivergences(divs, false, null), undefined);
-    assert.deepEqual(resolveVisibleDivergences(divs, false, divs[1]), [divs[1]]);
-    assert.equal(resolveVisibleDivergences(divs, true, divs[1]), divs);
+    assert.equal(resolveVisibleDivergences(divs, false, [], null), undefined);
+    assert.deepEqual(resolveVisibleDivergences(divs, false, [], d1), [d1]);
+
+    // Keep #1 -> inspect #2 -> both visible while inspecting
+    let pinned = addPinnedDivergence([], d1);
+    pinned = addPinnedDivergence(pinned, d1); // dedupe
+    assert.equal(pinned.length, 1);
+    assert.deepEqual(resolveVisibleDivergences(divs, false, pinned, d2), [d1, d2]);
+
+    // Back from #2 -> only #1 remains
+    assert.deepEqual(resolveVisibleDivergences(divs, false, pinned, null), [d1]);
+
+    // Keep #2 -> both remain
+    pinned = addPinnedDivergence(pinned, d2);
+    assert.deepEqual(resolveVisibleDivergences(divs, false, pinned, null), [d1, d2]);
+
+    // Remove #1 individually -> only #2 remains
+    pinned = removePinnedDivergence(pinned, 'd1');
+    assert.deepEqual(resolveVisibleDivergences(divs, false, pinned, null), [d2]);
+
+    // Global Plot ON returns full list
+    assert.equal(resolveVisibleDivergences(divs, true, pinned, null), divs);
   });
 
   test('computeFocusLogicalRange centers single patterns and frames divergence ranges', async () => {

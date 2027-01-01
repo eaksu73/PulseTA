@@ -104,6 +104,7 @@ interface MainChartProps {
   events?: MarketEvent[];
   earningsEvents?: EarningsEvent[];
   viewportCommand?: ViewportCommand | null;
+  pinnedPatterns?: PatternMatch[];
   inspectedPattern?: PatternMatch | null;
   inspectionTarget?: SignalInspectionTarget | null;
   onReturnFromInspection?: () => void;
@@ -178,6 +179,7 @@ export function MainChart({
   events = [],
   earningsEvents = [],
   viewportCommand = null,
+  pinnedPatterns = [],
   inspectedPattern = null,
   inspectionTarget = null,
   onReturnFromInspection,
@@ -675,10 +677,15 @@ export function MainChart({
         cmpScaleIdRef.current = null;
       }
 
-      // Candlestick pattern markers (supports single-signal temporary inspection preview)
+      // Candlestick pattern markers (supports pinned + single-signal temporary inspection preview)
       const upColor = theme === 'dark' ? '#22c55e' : '#16a34a';
       const downColor = theme === 'dark' ? '#ef4444' : '#dc2626';
-      const visiblePatterns = resolveVisiblePatterns(patterns, showPatterns, inspectedPattern ?? null);
+      const visiblePatterns = resolveVisiblePatterns(
+        patterns,
+        showPatterns,
+        pinnedPatterns,
+        inspectedPattern ?? null,
+      );
       const markers: SeriesMarker<Time>[] =
         visiblePatterns.length > 0
           ? (visiblePatterns
@@ -727,7 +734,7 @@ export function MainChart({
       suppressRangeSyncRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, inspectedPattern, compare, chartType, theme, showVolumeOverlay, priceHint]);
+  }, [datasetKey, displayBars, bars, overlays, showPatterns, patterns, pinnedPatterns, inspectedPattern, compare, chartType, theme, showVolumeOverlay, priceHint]);
 
   // Apply one-click plotted price lines (S/R, Pivots, Analyst PT bands) without touching overlays
   useEffect(() => {
@@ -1336,7 +1343,7 @@ export function MainChart({
               data-testid="inspection-keep-btn"
               onClick={onKeepInspectionView}
               aria-label="Keep current view"
-              title="Keep this chart position and clear preview"
+              title="Keep this signal pinned on the chart"
               className="h-7 px-2 rounded-full bg-surface-2 hover:bg-surface-hover text-fg-muted hover:text-fg font-medium shrink-0 transition-colors"
             >
               Keep

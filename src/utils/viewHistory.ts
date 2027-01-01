@@ -158,25 +158,72 @@ export function computeFocusLogicalRange(
   };
 }
 
+export function patternKey(p: PatternMatch): string {
+  return `${p.time}_${p.name}`;
+}
+
+export function addPinnedDivergence(
+  pinned: DivergenceSignal[],
+  div: DivergenceSignal,
+): DivergenceSignal[] {
+  if (pinned.some((d) => d.id === div.id)) return pinned;
+  return [...pinned, div];
+}
+
+export function removePinnedDivergence(
+  pinned: DivergenceSignal[],
+  id: string,
+): DivergenceSignal[] {
+  const next = pinned.filter((d) => d.id !== id);
+  return next.length === pinned.length ? pinned : next;
+}
+
+export function addPinnedPattern(
+  pinned: PatternMatch[],
+  pat: PatternMatch,
+): PatternMatch[] {
+  const key = patternKey(pat);
+  if (pinned.some((p) => patternKey(p) === key)) return pinned;
+  return [...pinned, pat];
+}
+
+export function removePinnedPattern(
+  pinned: PatternMatch[],
+  key: string,
+): PatternMatch[] {
+  const next = pinned.filter((p) => patternKey(p) !== key);
+  return next.length === pinned.length ? pinned : next;
+}
+
 export function resolveVisiblePatterns(
   patterns: PatternMatch[],
   showPatterns: boolean,
-  inspectedPattern: PatternMatch | null,
+  pinnedPatterns: PatternMatch[] = [],
+  inspectedPattern: PatternMatch | null = null,
 ): PatternMatch[] {
   if (showPatterns) {
-    const base = patterns.slice(-40);
-    if (
-      inspectedPattern &&
-      !base.some((p) => p.time === inspectedPattern.time && p.name === inspectedPattern.name)
-    ) {
-      return [...base, inspectedPattern];
+    const out = patterns.slice(-40);
+    const seen = new Set(out.map(patternKey));
+    for (const p of pinnedPatterns) {
+      const k = patternKey(p);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(p);
+      }
     }
-    return base;
+    if (inspectedPattern) {
+      const k = patternKey(inspectedPattern);
+      if (!seen.has(k)) {
+        out.push(inspectedPattern);
+      }
+    }
+    return out;
   }
-  if (inspectedPattern) {
-    return [inspectedPattern];
+  const out = [...pinnedPatterns];
+  if (inspectedPattern && !out.some((p) => patternKey(p) === patternKey(inspectedPattern))) {
+    out.push(inspectedPattern);
   }
-  return [];
+  return out;
 }
 
 export interface PulsetaHistoryState {
@@ -212,13 +259,15 @@ export function computeTabHistoryAction(
 export function resolveVisibleDivergences(
   divergences: DivergenceSignal[],
   plotDivergencesOnChart: boolean,
-  inspectedDivergence: DivergenceSignal | null,
+  pinnedDivergences: DivergenceSignal[] = [],
+  inspectedDivergence: DivergenceSignal | null = null,
 ): DivergenceSignal[] | undefined {
   if (plotDivergencesOnChart) {
     return divergences;
   }
-  if (inspectedDivergence) {
-    return [inspectedDivergence];
+  const out = [...pinnedDivergences];
+  if (inspectedDivergence && !out.some((d) => d.id === inspectedDivergence.id)) {
+    out.push(inspectedDivergence);
   }
-  return undefined;
+  return out.length > 0 ? out : undefined;
 }

@@ -61,10 +61,15 @@ import { exportBarsToCsv, formatRelativeTime } from './utils/format';
 import { decodeWorkspaceShareHash, encodeWorkspaceShareHash } from './utils/workspaceUrl';
 import { evaluateAlertsForSymbol, formatAlertLabel } from './utils/alerts';
 import {
+  addPinnedDivergence,
+  addPinnedPattern,
   computeTabHistoryAction,
   enterSignalInspection,
+  patternKey,
   popViewHistory,
   pushViewHistory,
+  removePinnedDivergence,
+  removePinnedPattern,
   resolveVisibleDivergences,
   shiftLogicalRange,
   shiftViewHistory,
@@ -236,6 +241,8 @@ export function App() {
     readStorage('pulseta:drawerTextSize', 'comfortable'),
   );
   const [inspection, setInspection] = useState<SignalInspectionState | null>(null);
+  const [pinnedDivergences, setPinnedDivergences] = useState<DivergenceSignal[]>([]);
+  const [pinnedPatterns, setPinnedPatterns] = useState<PatternMatch[]>([]);
   const [viewportCommand, setViewportCommand] = useState<ViewportCommand | null>(null);
   const viewportCmdSeqRef = useRef<number>(0);
   const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
@@ -896,6 +903,8 @@ export function App() {
             popNavHistorySilently(navDepthRef.current);
           }
           setInspection(null);
+          setPinnedDivergences([]);
+          setPinnedPatterns([]);
           setViewportCommand(null);
           setViewHistory([]);
           setTimeSelection(null);
@@ -1526,13 +1535,83 @@ export function App() {
   }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart, srLevels, timeframeBars, fundamentals?.analyst, alertsBySymbol, symbol]);
 
   const activePlotBadges = useMemo(() => {
+    const fmtShort = (t: number) =>
+      new Date(t * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     const out: { key: string; label: string; onClear: () => void }[] = [];
     if (plotSrOnChart) out.push({ key: 'sr', label: 'S/R', onClear: () => setPlotSrOnChart(false) });
-    if (plotDivergencesOnChart) out.push({ key: 'div', label: 'Divs', onClear: () => setPlotDivergencesOnChart(false) });
+    if (plotDivergencesOnChart) {
+      out.push({
+        key: 'div',
+        label: 'Divs',
+        onClear: () => {
+          setPlotDivergencesOnChart(false);
+          setPinnedDivergences([]);
+        },
+      });
+    } else if (pinnedDivergences.length === 1) {
+      const d = pinnedDivergences[0];
+      out.push({
+        key: `div_pin_${d.id}`,
+        label: `Div: ${d.indicator} ${d.direction === 'bullish' ? 'Bull' : 'Bear'} · ${fmtShort(d.endTime)}`,
+        onClear: () => setPinnedDivergences((prev) => removePinnedDivergence(prev, d.id)),
+      });
+    } else if (pinnedDivergences.length >= 2) {
+      out.push({
+        key: 'div_pins_all',
+        label: `Divs (${pinnedDivergences.length})`,
+        onClear: () => setPinnedDivergences([]),
+      });
+      for (const d of pinnedDivergences) {
+        out.push({
+          key: `div_pin_${d.id}`,
+          label: `${d.indicator} ${d.direction === 'bullish' ? 'Bull' : 'Bear'} · ${fmtShort(d.endTime)}`,
+          onClear: () => setPinnedDivergences((prev) => removePinnedDivergence(prev, d.id)),
+        });
+      }
+    }
+    if (!showPatterns && pinnedPatterns.length === 1) {
+      const p = pinnedPatterns[0];
+      const pk = patternKey(p);
+      out.push({
+        key: `pat_pin_${pk}`,
+        label: `${p.name} · ${fmtShort(p.time)}`,
+        onClear: () => setPinnedPatterns((prev) => removePinnedPattern(prev, pk)),
+      });
+    } else if (!showPatterns && pinnedPatterns.length >= 2) {
+      out.push({
+        key: 'pat_pins_all',
+        label: `Patterns (${pinnedPatterns.length})`,
+        onClear: () => setPinnedPatterns([]),
+      });
+      for (const p of pinnedPatterns) {
+        const pk = patternKey(p);
+        out.push({
+          key: `pat_pin_${pk}`,
+          label: `${p.name} · ${fmtShort(p.time)}`,
+          onClear: () => setPinnedPatterns((prev) => removePinnedPattern(prev, pk)),
+        });
+      }
+    }
     if (plotPivotsOnChart) out.push({ key: 'piv', label: `Pivots (${plotPivotsOnChart})`, onClear: () => setPlotPivotsOnChart(null) });
     if (plotAnalystTargetsOnChart) out.push({ key: 'pt', label: 'PT Bands', onClear: () => setPlotAnalystTargetsOnChart(false) });
     return out;
-  }, [plotSrOnChart, plotDivergencesOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart]);
+  }, [plotSrOnChart, plotDivergencesOnChart, pinnedDivergences, showPatterns, pinnedPatterns, plotPivotsOnChart, plotAnalystTargetsOnChart]);
+
+  const pinnedSignalIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const d of pinnedDivergences) s.add(`div_${d.id}`);
+    for (const p of pinnedPatterns) s.add(`pat_${patternKey(p)}`);
+    return s;
+  }, [pinnedDivergences, pinnedPatterns]);
+
+  const handleTogglePlotDivergences = useCallback(() => {
+    if (plotDivergencesOnChart) {
+      setPlotDivergencesOnChart(false);
+      setPinnedDivergences([]);
+    } else {
+      setPlotDivergencesOnChart(true);
+    }
+  }, [plotDivergencesOnChart]);
 
   const baseStats = useMemo(
     () =>
@@ -1943,14 +2022,23 @@ export function App() {
   }, [returnFromInspection]);
 
   const handleKeepInspectionView = useCallback(() => {
-    if (inspection?.snapshot.logicalRange && inspection.snapshot.datasetKey === datasetKey) {
-      setViewHistory((prev) =>
-        pushViewHistory(prev, {
-          datasetKey,
-          range: inspection.snapshot.logicalRange!,
-          label: 'Before signal',
-        }),
-      );
+    if (inspection) {
+      if (inspection.target.kind === 'divergence' && inspection.target.divergence) {
+        const div = inspection.target.divergence;
+        setPinnedDivergences((prev) => addPinnedDivergence(prev, div));
+      } else if (inspection.target.kind === 'pattern' && inspection.target.pattern) {
+        const pat = inspection.target.pattern;
+        setPinnedPatterns((prev) => addPinnedPattern(prev, pat));
+      }
+      if (inspection.snapshot.logicalRange && inspection.snapshot.datasetKey === datasetKey) {
+        setViewHistory((prev) =>
+          pushViewHistory(prev, {
+            datasetKey,
+            range: inspection.snapshot.logicalRange!,
+            label: 'Before signal',
+          }),
+        );
+      }
     }
     setViewportCommand(null);
     setInspection(null);
@@ -2368,6 +2456,7 @@ export function App() {
                 events={payload?.events || []}
                 earningsEvents={fundamentals?.earningsEvents || []}
                 viewportCommand={viewportCommand}
+                pinnedPatterns={pinnedPatterns}
                 inspectedPattern={inspection?.target.kind === 'pattern' ? inspection.target.pattern ?? null : null}
                 inspectionTarget={inspection?.target ?? null}
                 onReturnFromInspection={handleReturnFromInspection}
@@ -2390,6 +2479,7 @@ export function App() {
                 plottedDivergences={resolveVisibleDivergences(
                   divergences,
                   plotDivergencesOnChart,
+                  pinnedDivergences,
                   inspection?.target.kind === 'divergence' ? inspection.target.divergence ?? null : null,
                 )}
                 isMobile={isMobile}
@@ -2512,7 +2602,7 @@ export function App() {
             squeezeReadiness={squeezeReadiness}
             confluenceZones={confluenceZones}
             plotDivergencesOnChart={plotDivergencesOnChart}
-            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
+            onTogglePlotDivergences={handleTogglePlotDivergences}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -2532,6 +2622,7 @@ export function App() {
             onInspectPattern={handleInspectPattern}
             onInspectDivergence={handleInspectDivergence}
             activeInspectedSignalId={inspection?.target.id ?? null}
+            pinnedSignalIds={pinnedSignalIds}
             restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
@@ -2571,7 +2662,7 @@ export function App() {
             squeezeReadiness={squeezeReadiness}
             confluenceZones={confluenceZones}
             plotDivergencesOnChart={plotDivergencesOnChart}
-            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
+            onTogglePlotDivergences={handleTogglePlotDivergences}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -2591,6 +2682,7 @@ export function App() {
             onInspectPattern={handleInspectPattern}
             onInspectDivergence={handleInspectDivergence}
             activeInspectedSignalId={inspection?.target.id ?? null}
+            pinnedSignalIds={pinnedSignalIds}
             restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}
@@ -2628,7 +2720,7 @@ export function App() {
             squeezeReadiness={squeezeReadiness}
             confluenceZones={confluenceZones}
             plotDivergencesOnChart={plotDivergencesOnChart}
-            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
+            onTogglePlotDivergences={handleTogglePlotDivergences}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -2648,6 +2740,7 @@ export function App() {
             onInspectPattern={handleInspectPattern}
             onInspectDivergence={handleInspectDivergence}
             activeInspectedSignalId={inspection?.target.id ?? null}
+            pinnedSignalIds={pinnedSignalIds}
             restoreSignalsScroll={restoreSignalsScroll}
             onSelectSymbol={handleSelectWatchSymbol}
             onRemoveWatch={(s) => setWatchlist((prev) => prev.filter((x) => x !== s))}

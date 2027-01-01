@@ -149,6 +149,7 @@ interface AnalysisDrawerProps {
   onInspectPattern: (pattern: PatternMatch, scrollTop: number) => void;
   onInspectDivergence: (divergence: DivergenceSignal, scrollTop: number) => void;
   activeInspectedSignalId?: string | null;
+  pinnedSignalIds?: Set<string>;
   restoreSignalsScroll?: { seq: number; top: number } | null;
   onSelectSymbol: (symbol: string) => void;
   onRemoveWatch: (symbol: string) => void;
@@ -296,6 +297,7 @@ export function AnalysisDrawer({
   onInspectPattern,
   onInspectDivergence,
   activeInspectedSignalId = null,
+  pinnedSignalIds,
   restoreSignalsScroll = null,
   onSelectSymbol,
   onRemoveWatch,
@@ -1163,6 +1165,7 @@ export function AnalysisDrawer({
                   {divergences.map((d) => {
                     const isBull = d.direction === 'bullish';
                     const isActive = activeInspectedSignalId === `div_${d.id}`;
+                    const isPinned = Boolean(pinnedSignalIds?.has(`div_${d.id}`));
                     return (
                       <button
                         key={d.id}
@@ -1171,7 +1174,9 @@ export function AnalysisDrawer({
                         className={`w-full text-left rounded-lg border px-2.5 py-1.5 transition-colors ${
                           isActive
                             ? 'bg-accent-soft/40 border-accent/60'
-                            : 'bg-surface-2/50 hover:bg-surface-hover border-border'
+                            : isPinned
+                              ? 'bg-accent-soft/20 border-accent/35 hover:bg-surface-hover'
+                              : 'bg-surface-2/50 hover:bg-surface-hover border-border'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1186,6 +1191,11 @@ export function AnalysisDrawer({
                             <span className="text-[9px] font-medium text-fg-subtle capitalize">
                               {d.kind}
                             </span>
+                            {isPinned && (
+                              <span className="text-[8.5px] font-semibold px-1 py-0 rounded bg-accent-soft text-accent">
+                                Pinned
+                              </span>
+                            )}
                           </div>
                           <span className="text-[9px] font-mono text-fg-subtle">
                             {new Date(d.endTime * 1000).toLocaleDateString('en-US', {
@@ -1424,6 +1434,7 @@ export function AnalysisDrawer({
                     .slice(0, 12)
                     .map((p, idx) => {
                       const isActive = activeInspectedSignalId === `pat_${p.time}_${p.name}`;
+                      const isPinned = Boolean(pinnedSignalIds?.has(`pat_${p.time}_${p.name}`));
                       return (
                       <div
                         key={`${p.time}-${p.name}-${idx}`}
@@ -1439,12 +1450,19 @@ export function AnalysisDrawer({
                         className={`group w-full text-left px-2.5 ${touchFriendly ? 'py-2.5' : 'py-2'} rounded-lg border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
                           isActive
                             ? 'bg-accent-soft/40 border-accent/60'
-                            : 'bg-surface-2/50 hover:bg-surface-hover border-border'
+                            : isPinned
+                              ? 'bg-accent-soft/20 border-accent/35 hover:bg-surface-hover'
+                              : 'bg-surface-2/50 hover:bg-surface-hover border-border'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 min-w-0">
                             <span className="text-[11px] font-semibold text-fg truncate">{p.name}</span>
+                            {isPinned && (
+                              <span className="text-[8.5px] font-semibold px-1 py-0 rounded bg-accent-soft text-accent shrink-0">
+                                Pinned
+                              </span>
+                            )}
                             <InfoTooltip
                               entry={getPatternEducation(p)}
                               trigger="icon"
