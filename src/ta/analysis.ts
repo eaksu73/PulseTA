@@ -40,6 +40,51 @@ function prevVal<T>(arr: (T | null)[]): T | null {
   return arr.length > 1 ? arr[arr.length - 2] : null;
 }
 
+function computeMaSlope(arr: (number | null)[]): 'up' | 'down' | 'flat' {
+  const len = arr.length;
+  if (len < 4) return 'flat';
+  const curr = arr[len - 1];
+  const prev = arr[len - 4];
+  if (curr == null || prev == null || prev === 0 || !Number.isFinite(curr) || !Number.isFinite(prev)) {
+    return 'flat';
+  }
+  const pct = ((curr - prev) / Math.abs(prev)) * 100;
+  if (pct > 0.05) return 'up';
+  if (pct < -0.05) return 'down';
+  return 'flat';
+}
+
+export function resampleBarsToWeekly(dailyBars: Bar[]): Bar[] {
+  if (!dailyBars.length) return [];
+  const buckets = new Map<number, Bar>();
+  const keys: number[] = [];
+  for (const b of dailyBars) {
+    // Monday-anchored UTC week index
+    const wk = Math.floor((b.time - 345600) / 604800);
+    const existing = buckets.get(wk);
+    if (!existing) {
+      buckets.set(wk, {
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        adjClose: b.adjClose,
+        volume: b.volume,
+      });
+      keys.push(wk);
+    } else {
+      existing.high = Math.max(existing.high, b.high);
+      existing.low = Math.min(existing.low, b.low);
+      existing.close = b.close;
+      existing.adjClose = b.adjClose;
+      existing.volume += b.volume;
+    }
+  }
+  keys.sort((a, b) => a - b);
+  return keys.map((k) => buckets.get(k)!);
+}
+
 export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
   if (bars.length < 20) return null;
   const closes = bars.map((b) => b.close);
@@ -77,7 +122,13 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
     let action: SignalAction = 'Neutral';
     if (k < 20 && d < 20 && k > d) action = 'Buy';
     else if (k > 80 && d > 80 && k < d) action = 'Sell';
-    oscItems.push({ name: 'Stoch %K (14,3,3)', value: k, displayValue: k.toFixed(2), action, category: 'oscillator' });
+    oscItems.push({
+      name: 'Stoch %K (14,3,3)',
+      value: k,
+      displayValue: `${k.toFixed(1)} / ${d.toFixed(1)}`,
+      action,
+      category: 'oscillator',
+    });
   }
 
   // 3. CCI (20)
@@ -121,7 +172,14 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
     let action: SignalAction = 'Neutral';
     if (adx > 20 && lp > lm) action = 'Buy';
     else if (adx > 20 && lm > lp) action = 'Sell';
-    oscItems.push({ name: 'ADX (14)', value: adx, displayValue: adx.toFixed(1), action, category: 'oscillator' });
+    oscItems.push({
+      name: 'ADX (14)',
+      value: adx,
+      displayValue: adx.toFixed(1),
+      subText: `+${lp.toFixed(0)}/−${lm.toFixed(0)}`,
+      action,
+      category: 'oscillator',
+    });
   }
 
   // 5. Awesome Oscillator
@@ -144,7 +202,15 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
     let action: SignalAction = 'Neutral';
     if (mom > momPrev) action = 'Buy';
     else if (mom < momPrev) action = 'Sell';
-    oscItems.push({ name: 'Momentum (10)', value: mom, displayValue: mom.toFixed(2), action, category: 'oscillator' });
+    oscItems.push({
+      name: 'Momentum (10)',
+      value: mom,
+      displayValue: mom.toFixed(2),
+      action,
+      category: 'oscillator',
+      tooltipNote:
+        'Signal compares current 10-bar momentum against the prior bar (rising = Buy, falling = Sell), even when momentum is above zero.',
+    });
   }
 
   // 7. MACD (12,26,9)
@@ -152,7 +218,15 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
   const macdV = lastVal(macdObj.macd), sigV = lastVal(macdObj.signal);
   if (macdV != null && sigV != null) {
     const action: SignalAction = macdV > sigV ? 'Buy' : macdV < sigV ? 'Sell' : 'Neutral';
-    oscItems.push({ name: 'MACD (12,26)', value: macdV, displayValue: macdV.toFixed(2), action, category: 'oscillator' });
+    const histV = macdV - sigV;
+    oscItems.push({
+      name: 'MACD (12,26)',
+      value: macdV,
+      displayValue: `${macdV.toFixed(2)} / ${sigV.toFixed(2)}`,
+      subText: `H ${histV >= 0 ? '+' : ''}${histV.toFixed(2)}`,
+      action,
+      category: 'oscillator',
+    });
   }
 
   // 8. Williams %R (14)
@@ -184,7 +258,13 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
     let action: SignalAction = 'Neutral';
     if (srKv < 20 && srKv > srDv) action = 'Buy';
     else if (srKv > 80 && srKv < srDv) action = 'Sell';
-    oscItems.push({ name: 'Stoch RSI (14)', value: srKv, displayValue: srKv.toFixed(1), action, category: 'oscillator' });
+    oscItems.push({
+      name: 'Stoch RSI (14)',
+      value: srKv,
+      displayValue: `${srKv.toFixed(1)} / ${srDv.toFixed(1)}`,
+      action,
+      category: 'oscillator',
+    });
   }
 
   // 10. Bull/Bear Power (Elder Ray 13)
@@ -200,7 +280,8 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
   // Moving Averages
   const maPeriods = [10, 20, 30, 50, 100, 200];
   for (const p of maPeriods) {
-    const s = lastVal(sma(closes, p));
+    const sArr = sma(closes, p);
+    const s = lastVal(sArr);
     if (s != null) {
       maItems.push({
         name: `SMA (${p})`,
@@ -208,9 +289,11 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
         displayValue: s.toFixed(2),
         action: lastPrice > s ? 'Buy' : lastPrice < s ? 'Sell' : 'Neutral',
         category: 'moving-average',
+        slope: computeMaSlope(sArr),
       });
     }
-    const e = lastVal(ema(closes, p));
+    const eArr = ema(closes, p);
+    const e = lastVal(eArr);
     if (e != null) {
       maItems.push({
         name: `EMA (${p})`,
@@ -218,11 +301,13 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
         displayValue: e.toFixed(2),
         action: lastPrice > e ? 'Buy' : lastPrice < e ? 'Sell' : 'Neutral',
         category: 'moving-average',
+        slope: computeMaSlope(eArr),
       });
     }
   }
 
-  const vwma20 = lastVal(vwma(closes, volumes, 20));
+  const vwma20Arr = vwma(closes, volumes, 20);
+  const vwma20 = lastVal(vwma20Arr);
   if (vwma20 != null) {
     maItems.push({
       name: 'VWMA (20)',
@@ -230,10 +315,12 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
       displayValue: vwma20.toFixed(2),
       action: lastPrice > vwma20 ? 'Buy' : lastPrice < vwma20 ? 'Sell' : 'Neutral',
       category: 'moving-average',
+      slope: computeMaSlope(vwma20Arr),
     });
   }
 
-  const hma9 = lastVal(hma(closes, 9));
+  const hma9Arr = hma(closes, 9);
+  const hma9 = lastVal(hma9Arr);
   if (hma9 != null) {
     maItems.push({
       name: 'HMA (9)',
@@ -241,6 +328,7 @@ export function computeTechnicalSummary(bars: Bar[]): TechnicalSummary | null {
       displayValue: hma9.toFixed(2),
       action: lastPrice > hma9 ? 'Buy' : lastPrice < hma9 ? 'Sell' : 'Neutral',
       category: 'moving-average',
+      slope: computeMaSlope(hma9Arr),
     });
   }
 
@@ -381,11 +469,17 @@ export function computePivotLevels(bars: Bar[], method: PivotMethod = 'standard'
   }
 }
 
-export function detectSupportResistance(bars: Bar[], maxLevels = 6): SupportResistanceLevel[] {
+export function detectSupportResistance(
+  bars: Bar[],
+  maxLevels = 6,
+  options?: { balanced?: boolean },
+): SupportResistanceLevel[] {
   if (bars.length < 15) return [];
+  const balanced = options?.balanced ?? true;
   const lastClose = bars[bars.length - 1].close;
   const look = 4;
   const candidates: number[] = [];
+  const lowCandidates: number[] = [];
 
   for (let i = look; i < bars.length - look; i++) {
     let isHigh = true;
@@ -396,7 +490,10 @@ export function detectSupportResistance(bars: Bar[], maxLevels = 6): SupportResi
       if (bars[j].low < bars[i].low) isLow = false;
     }
     if (isHigh) candidates.push(bars[i].high);
-    if (isLow) candidates.push(bars[i].low);
+    if (isLow) {
+      candidates.push(bars[i].low);
+      lowCandidates.push(bars[i].low);
+    }
   }
 
   if (!candidates.length) return [];
@@ -414,7 +511,7 @@ export function detectSupportResistance(bars: Bar[], maxLevels = 6): SupportResi
     }
   }
 
-  const levels: SupportResistanceLevel[] = clusters
+  const clusteredLevels: SupportResistanceLevel[] = clusters
     .filter((c) => c.count >= 2)
     .map((c) => {
       const price = c.sum / c.count;
@@ -424,12 +521,44 @@ export function detectSupportResistance(bars: Bar[], maxLevels = 6): SupportResi
         touches: c.count,
         strength: Math.min(3, c.count >= 5 ? 3 : c.count >= 3 ? 2 : 1),
       };
-    })
-    .sort((a, b) => b.touches - a.touches || Math.abs(a.price - lastClose) - Math.abs(b.price - lastClose))
-    .slice(0, maxLevels)
-    .sort((a, b) => b.price - a.price);
+    });
 
-  return levels;
+  if (!balanced) {
+    return clusteredLevels
+      .sort((a, b) => b.touches - a.touches || Math.abs(a.price - lastClose) - Math.abs(b.price - lastClose))
+      .slice(0, maxLevels)
+      .sort((a, b) => b.price - a.price);
+  }
+
+  const maxRes = Math.ceil(maxLevels / 2);
+  const maxSup = Math.floor(maxLevels / 2);
+
+  const resLevels = clusteredLevels
+    .filter((l) => l.type === 'resistance')
+    .sort((a, b) => b.touches - a.touches || Math.abs(a.price - lastClose) - Math.abs(b.price - lastClose))
+    .slice(0, maxRes);
+
+  const supLevels = clusteredLevels
+    .filter((l) => l.type === 'support')
+    .sort((a, b) => b.touches - a.touches || Math.abs(a.price - lastClose) - Math.abs(b.price - lastClose))
+    .slice(0, maxSup);
+
+  // Fill remaining support slots with distinct single-touch swing lows below price
+  // so stocks trading near 52W lows still surface structural support floors.
+  if (supLevels.length < maxSup) {
+    const distinctLows = lowCandidates
+      .filter((p) => p < lastClose && p > 0)
+      .sort((a, b) => b - a); // nearest below price first
+    for (const p of distinctLows) {
+      if (supLevels.length >= maxSup) break;
+      const tooClose = supLevels.some((s) => Math.abs(s.price - p) <= tol);
+      if (!tooClose) {
+        supLevels.push({ price: p, type: 'support', touches: 1, strength: 1 });
+      }
+    }
+  }
+
+  return [...resLevels, ...supLevels].sort((a, b) => b.price - a.price);
 }
 
 export function computeRiskStats(
@@ -487,7 +616,17 @@ export function computeRiskStats(
     spanDays >= 20 && first.close > 0
       ? (Math.pow(last.close / first.close, 365 / spanDays) - 1) * 100
       : periodReturnPct;
-  const sharpeRatio = stdR > 0 ? ((meanR - 0.04 / barsPerYear) / stdR) * Math.sqrt(barsPerYear) : 0;
+  const riskFreeRateAnnual = 0.04;
+  const rfPerBar = riskFreeRateAnnual / barsPerYear;
+  const sharpeRatio = stdR > 0 ? ((meanR - rfPerBar) / stdR) * Math.sqrt(barsPerYear) : 0;
+  const downsideSq = returns.reduce((acc, r) => {
+    const diff = Math.min(0, r - rfPerBar);
+    return acc + diff * diff;
+  }, 0);
+  const downsideDev = returns.length > 0 ? Math.sqrt(downsideSq / returns.length) : 0;
+  const sortinoRatio =
+    downsideDev > 0 ? ((meanR - rfPerBar) / downsideDev) * Math.sqrt(barsPerYear) : 0;
+  const calmarRatio = maxDd < 0 ? annualizedReturnPct / Math.abs(maxDd) : null;
   const avgVolume = sumVol / bars.length;
   const relativeVolume = avgVolume > 0 ? last.volume / avgVolume : 1;
   const relVolIsPartial =
@@ -507,6 +646,9 @@ export function computeRiskStats(
     annualizedReturnPct,
     annualizedVolPct,
     sharpeRatio,
+    sharpeRiskFreeRatePct: 4.0,
+    sortinoRatio,
+    calmarRatio,
     maxDrawdownPct: maxDd,
     avgVolume,
     relativeVolume,
@@ -521,6 +663,61 @@ export function computeRiskStats(
     interval: effectiveInterval,
     relVolIsPartial,
   };
+}
+
+export function computeBenchmarkComparison(
+  bars: Bar[],
+  benchmarkBars: Bar[],
+): { beta: number | null; relativeStrengthPct: number | null } {
+  if (bars.length < 2 || benchmarkBars.length < 2) {
+    return { beta: null, relativeStrengthPct: null };
+  }
+  const isDailyOrHigher =
+    bars[bars.length - 1].time - bars[0].time > 10 * 86400 &&
+    (bars[1].time - bars[0].time >= 12 * 3600 || benchmarkBars[1].time - benchmarkBars[0].time >= 12 * 3600);
+  const keyOf = (t: number) =>
+    isDailyOrHigher ? new Date(t * 1000).toISOString().slice(0, 10) : String(t);
+
+  const benchMap = new Map<string, number>();
+  for (const b of benchmarkBars) {
+    if (b.close > 0) benchMap.set(keyOf(b.time), b.close);
+  }
+
+  const aligned: { symClose: number; benchClose: number }[] = [];
+  for (const b of bars) {
+    const bc = benchMap.get(keyOf(b.time));
+    if (bc != null && b.close > 0 && bc > 0) {
+      aligned.push({ symClose: b.close, benchClose: bc });
+    }
+  }
+
+  if (aligned.length < 2) return { beta: null, relativeStrengthPct: null };
+
+  const first = aligned[0];
+  const last = aligned[aligned.length - 1];
+  const symRetPct = ((last.symClose - first.symClose) / first.symClose) * 100;
+  const benchRetPct = ((last.benchClose - first.benchClose) / first.benchClose) * 100;
+  const relativeStrengthPct = symRetPct - benchRetPct;
+
+  if (aligned.length < 11) return { beta: null, relativeStrengthPct };
+
+  const rs: number[] = [];
+  const rb: number[] = [];
+  for (let i = 1; i < aligned.length; i++) {
+    rs.push((aligned[i].symClose - aligned[i - 1].symClose) / aligned[i - 1].symClose);
+    rb.push((aligned[i].benchClose - aligned[i - 1].benchClose) / aligned[i - 1].benchClose);
+  }
+  const meanS = rs.reduce((a, b) => a + b, 0) / rs.length;
+  const meanB = rb.reduce((a, b) => a + b, 0) / rb.length;
+  let cov = 0;
+  let varB = 0;
+  for (let i = 0; i < rs.length; i++) {
+    const db = rb[i] - meanB;
+    cov += (rs[i] - meanS) * db;
+    varB += db * db;
+  }
+  const beta = varB > 0 ? cov / varB : null;
+  return { beta, relativeStrengthPct };
 }
 
 export function computePeriodPerformance(

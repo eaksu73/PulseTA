@@ -90,6 +90,47 @@ export function clampIntervalForRange(range, interval) {
   return DEFAULT_INTERVAL_FOR_RANGE[r] || '1d';
 }
 
+export function getWarmupLookbackSeconds(interval, warmupBars = 220) {
+  const iv = String(interval || '1d').toLowerCase();
+  const scale = Math.max(0.25, Number(warmupBars) / 220 || 1);
+  let baseSec = 330 * 86400;
+  switch (iv) {
+    case '1d':
+      baseSec = 330 * 86400;
+      break;
+    case '5d':
+    case '1wk':
+      baseSec = 230 * 7 * 86400;
+      break;
+    case '1mo':
+      baseSec = 220 * 31 * 86400;
+      break;
+    case '3mo':
+      baseSec = 60 * 365 * 86400;
+      break;
+    case '60m':
+    case '1h':
+      baseSec = 60 * 86400;
+      break;
+    case '15m':
+    case '30m':
+    case '90m':
+      baseSec = 25 * 86400;
+      break;
+    case '5m':
+    case '2m':
+      baseSec = 10 * 86400;
+      break;
+    case '1m':
+      baseSec = 3 * 86400;
+      break;
+    default:
+      baseSec = 330 * 86400;
+      break;
+  }
+  return Math.round(baseSec * scale);
+}
+
 export function sanitizeSymbol(raw) {
   return String(raw || '')
     .trim()
@@ -385,14 +426,25 @@ export const FUNDAMENTAL_TS_QUARTERLY_TYPES = [
   'quarterlyTotalRevenue',
   'quarterlyGrossProfit',
   'quarterlyOperatingIncome',
+  'quarterlyEBIT',
+  'quarterlyNormalizedEBITDA',
   'quarterlyNetIncome',
+  'quarterlyResearchAndDevelopment',
+  'quarterlyInterestExpense',
+  'quarterlyTaxProvision',
+  'quarterlyOrdinarySharesNumber',
   'quarterlyTotalAssets',
+  'quarterlyCurrentAssets',
+  'quarterlyTotalLiabilitiesNetMinorityInterest',
+  'quarterlyCurrentLiabilities',
   'quarterlyTotalDebt',
   'quarterlyNetDebt',
   'quarterlyStockholdersEquity',
   'quarterlyCashCashEquivalentsAndShortTermInvestments',
   'quarterlyCashAndCashEquivalents',
+  'quarterlyWorkingCapital',
   'quarterlyOperatingCashFlow',
+  'quarterlyCapitalExpenditure',
   'quarterlyFreeCashFlow',
 ];
 
@@ -902,6 +954,88 @@ export function normalizeYahooFundamentals({
 
   const research = parseInsightsResearch(insightsJson, profile.symbol, profile.name);
 
+  // Extract historical & upcoming earnings events from quoteSummary
+  const earningsEventsMap = new Map();
+  const addEarningsEvent = (ev) => {
+    if (!ev || !Number.isFinite(ev.date) || ev.date <= 0) return;
+    const dayKey = new Date(ev.date * 1000).toISOString().slice(0, 10);
+    const existing = earningsEventsMap.get(dayKey);
+    if (!existing) {
+      earningsEventsMap.set(dayKey, ev);
+      return;
+    }
+    // Prefer entry with actual EPS or richer surprise info
+    if (existing.epsActual == null && ev.epsActual != null) {
+      earningsEventsMap.set(dayKey, ev);
+    }
+  };
+
+  const chartQuarterly = Array.isArray(qs?.earnings?.earningsChart?.quarterly)
+    ? qs.earnings.earningsChart.quarterly
+    : [];
+  for (const row of chartQuarterly) {
+    const dt = rawNum(row?.reportedDate) ?? rawNum(row?.periodEndDate);
+    if (dt == null) continue;
+    const epsActual = rawNum(row?.actual);
+    const epsEstimate = rawNum(row?.estimate);
+    const rawSurprise = rawNum(row?.surprisePct);
+    const surprisePct =
+      rawSurprise != null
+        ? rawSurprise
+        : epsActual != null && epsEstimate != null && epsEstimate !== 0
+          ? Number((((epsActual - epsEstimate) / Math.abs(epsEstimate)) * 100).toFixed(2))
+          : null;
+    addEarningsEvent({
+      date: Math.floor(dt),
+      quarter: cleanStr(row?.fiscalQuarter) || cleanStr(row?.date),
+      epsActual,
+      epsEstimate,
+      surprisePct,
+      isUpcoming: false,
+    });
+  }
+
+  if (chartQuarterly.length === 0) {
+    const histEarnings = Array.isArray(qs?.earningsHistory?.history)
+      ? qs.earningsHistory.history
+      : [];
+    for (const row of histEarnings) {
+      const dt = rawNum(row?.quarter);
+      if (dt == null) continue;
+      const epsActual = rawNum(row?.epsActual);
+      const epsEstimate = rawNum(row?.epsEstimate);
+      const rawSurprise = rawNum(row?.surprisePercent);
+      const surprisePct =
+        rawSurprise != null
+          ? Number((rawSurprise * 100).toFixed(2))
+          : epsActual != null && epsEstimate != null && epsEstimate !== 0
+            ? Number((((epsActual - epsEstimate) / Math.abs(epsEstimate)) * 100).toFixed(2))
+            : null;
+      addEarningsEvent({
+        date: Math.floor(dt),
+        quarter: cleanStr(row?.period),
+        epsActual,
+        epsEstimate,
+        surprisePct,
+        isUpcoming: false,
+      });
+    }
+  }
+
+  if (nextEarningsDate != null && Number.isFinite(nextEarningsDate) && nextEarningsDate > 0) {
+    addEarningsEvent({
+      date: Math.floor(nextEarningsDate),
+      quarter: null,
+      epsActual: null,
+      epsEstimate: rawNum(ce?.earnings?.earningsAverage),
+      surprisePct: null,
+      isUpcoming: true,
+      revenueEstimate: rawNum(ce?.earnings?.revenueAverage),
+    });
+  }
+
+  const earningsEvents = Array.from(earningsEventsMap.values()).sort((a, b) => a.date - b.date);
+
   const hasConsensusOrTargets =
     Boolean(fd) &&
     (rawNum(fd.targetMeanPrice) != null || recommendationKey != null || totalRatings > 0);
@@ -938,6 +1072,7 @@ export function normalizeYahooFundamentals({
     profile,
     metrics,
     analyst,
+    earningsEvents,
     statements: {
       currency,
       annual,

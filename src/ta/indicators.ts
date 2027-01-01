@@ -34,7 +34,55 @@ function src(p: Record<string, number | string>): PriceSource {
   return 'close';
 }
 
-export function computeIndicator(bars: Bar[], cfg: ActiveIndicator): ComputedIndicator | null {
+export interface IndicatorContext {
+  rangeStartTime?: number | null;
+  lastEarningsTime?: number | null;
+}
+
+function projectFutureTimes(bars: Bar[], count: number): number[] {
+  if (count <= 0 || bars.length === 0) return [];
+  const lastTime = bars[bars.length - 1].time;
+  const diffs: number[] = [];
+  const start = Math.max(1, bars.length - 10);
+  for (let i = start; i < bars.length; i++) {
+    const d = bars[i].time - bars[i - 1].time;
+    if (d > 0) diffs.push(d);
+  }
+  diffs.sort((a, b) => a - b);
+  const dt = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 86400;
+
+  const out: number[] = [];
+  if (dt >= 25 * 86400) {
+    const d = new Date(lastTime * 1000);
+    for (let k = 1; k <= count; k++) {
+      d.setUTCMonth(d.getUTCMonth() + 1);
+      out.push(Math.floor(d.getTime() / 1000));
+    }
+  } else if (dt >= 5 * 86400) {
+    for (let k = 1; k <= count; k++) {
+      out.push(lastTime + k * 7 * 86400);
+    }
+  } else if (dt >= 20 * 3600) {
+    const d = new Date(lastTime * 1000);
+    while (out.length < count) {
+      d.setUTCDate(d.getUTCDate() + 1);
+      const dow = d.getUTCDay();
+      if (dow === 0 || dow === 6) continue;
+      out.push(Math.floor(d.getTime() / 1000));
+    }
+  } else {
+    for (let k = 1; k <= count; k++) {
+      out.push(lastTime + k * dt);
+    }
+  }
+  return out;
+}
+
+export function computeIndicator(
+  bars: Bar[],
+  cfg: ActiveIndicator,
+  context?: IndicatorContext,
+): ComputedIndicator | null {
   const def = INDICATOR_MAP.get(cfg.id);
   if (!def || bars.length === 0) return null;
 
@@ -154,6 +202,87 @@ export function computeIndicator(bars: Bar[], cfg: ActiveIndicator): ComputedInd
       }
       return { uid: cfg.uid, def, label: bandMult > 0 ? `VWAP (${bandMult}σ)` : 'VWAP', plots };
     }
+    case 'avwap': {
+      const anchorMode = String(p.anchor || 'ytd');
+      const lookback = Math.max(1, Math.round(num(p, 'lookback', 60)));
+      const bandMult = Math.max(0, num(p, 'stdDev', 0));
+      const rangeStartTime = context?.rangeStartTime ?? null;
+      const rangeStartIdx =
+        rangeStartTime != null ? Math.max(0, bars.findIndex((b) => b.time >= rangeStartTime)) : 0;
+
+      let anchorIdx = rangeStartIdx;
+      let anchorShort = 'YTD';
+      if (anchorMode === 'ytd') {
+        const curYear = new Date(bars[n - 1].time * 1000).getUTCFullYear();
+        const found = bars.findIndex((b) => new Date(b.time * 1000).getUTCFullYear() === curYear);
+        anchorIdx = found >= 0 ? found : rangeStartIdx;
+        anchorShort = 'YTD';
+      } else if (anchorMode === 'swing_low') {
+        let lowIdx = rangeStartIdx;
+        for (let i = rangeStartIdx + 1; i < n; i++) {
+          if (bars[i].low < bars[lowIdx].low) lowIdx = i;
+        }
+        anchorIdx = lowIdx;
+        anchorShort = 'Low';
+      } else if (anchorMode === 'swing_high') {
+        let highIdx = rangeStartIdx;
+        for (let i = rangeStartIdx + 1; i < n; i++) {
+          if (bars[i].high > bars[highIdx].high) highIdx = i;
+        }
+        anchorIdx = highIdx;
+        anchorShort = 'High';
+      } else if (anchorMode === 'earnings') {
+        const earnT = context?.lastEarningsTime ?? null;
+        if (earnT != null && earnT >= bars[0].time && earnT <= bars[n - 1].time) {
+          const found = bars.findIndex((b) => b.time >= earnT);
+          anchorIdx = found >= 0 ? found : Math.floor((rangeStartIdx + n - 1) / 2);
+          anchorShort = 'Earn';
+        } else {
+          anchorIdx = Math.floor((rangeStartIdx + n - 1) / 2);
+          anchorShort = 'Mid';
+        }
+      } else {
+        anchorIdx = Math.max(0, n - lookback);
+        anchorShort = `${lookback}B`;
+      }
+
+      const vwapVals: NumSeries = new Array(n).fill(null);
+      const upper: NumSeries = new Array(n).fill(null);
+      const lower: NumSeries = new Array(n).fill(null);
+      let cumPV = 0;
+      let cumV = 0;
+      let cumPV2 = 0;
+      for (let i = anchorIdx; i < n; i++) {
+        const tp = (bars[i].high + bars[i].low + bars[i].close) / 3;
+        const v = Math.max(0, bars[i].volume);
+        cumPV += tp * v;
+        cumV += v;
+        cumPV2 += tp * tp * v;
+        if (cumV > 0) {
+          const val = cumPV / cumV;
+          vwapVals[i] = val;
+          const variance = Math.max(0, cumPV2 / cumV - val * val);
+          const sd = Math.sqrt(variance);
+          upper[i] = val + bandMult * sd;
+          lower[i] = val - bandMult * sd;
+        }
+      }
+      const plots: SeriesPlot[] = [
+        { key: 'avwap', label: anchorShort, kind: 'line', color: cfg.color, lineWidth: 2, values: vwapVals },
+      ];
+      if (bandMult > 0) {
+        plots.push(
+          { key: 'upper', label: `+${bandMult}σ`, kind: 'line', color: 'rgba(245,158,11,0.55)', lineWidth: 1, values: upper },
+          { key: 'lower', label: `-${bandMult}σ`, kind: 'line', color: 'rgba(245,158,11,0.55)', lineWidth: 1, values: lower },
+        );
+      }
+      return {
+        uid: cfg.uid,
+        def,
+        label: bandMult > 0 ? `AVWAP (${anchorShort}, ${bandMult}σ)` : `AVWAP (${anchorShort})`,
+        plots,
+      };
+    }
     case 'bb': {
       const period = num(p, 'period', 20);
       const mult = num(p, 'mult', 2);
@@ -222,7 +351,7 @@ export function computeIndicator(bars: Bar[], cfg: ActiveIndicator): ComputedInd
       const kijun = kH.map((h, i) => (h != null && kL[i] != null ? (h + kL[i]!) / 2 : null));
       const rawSpanA = tenkan.map((t, i) => (t != null && kijun[i] != null ? (t + kijun[i]!) / 2 : null));
       const rawSpanB = sH.map((h, i) => (h != null && sL[i] != null ? (h + sL[i]!) / 2 : null));
-      // Shift Senkou spans forward by kijunP within available bar indices for crisp alignment
+      // Shift Senkou spans forward by kijunP (including +kijunP future projection)
       const spanA: NumSeries = new Array(n).fill(null);
       const spanB: NumSeries = new Array(n).fill(null);
       for (let i = 0; i < n; i++) {
@@ -231,16 +360,35 @@ export function computeIndicator(bars: Bar[], cfg: ActiveIndicator): ComputedInd
           spanB[i + kijunP] = rawSpanB[i];
         }
       }
+      const futureTimes = projectFutureTimes(bars, kijunP);
+      const futureSpanA: NumSeries = [];
+      const futureSpanB: NumSeries = [];
+      const spanAFuturePts: { time: number; value: number }[] = [];
+      const spanBFuturePts: { time: number; value: number }[] = [];
+      for (let k = 0; k < futureTimes.length; k++) {
+        const srcIdx = n - kijunP + k;
+        const va = srcIdx >= 0 && srcIdx < n ? rawSpanA[srcIdx] : null;
+        const vb = srcIdx >= 0 && srcIdx < n ? rawSpanB[srcIdx] : null;
+        futureSpanA.push(va);
+        futureSpanB.push(vb);
+        if (va != null && Number.isFinite(va)) spanAFuturePts.push({ time: futureTimes[k], value: va });
+        if (vb != null && Number.isFinite(vb)) spanBFuturePts.push({ time: futureTimes[k], value: vb });
+      }
       return {
         uid: cfg.uid,
         def,
         label: `Ichimoku (${tenkanP},${kijunP},${senkouP})`,
         plots: [
-          { key: 'tenkan', label: 'Tenkan', kind: 'line', color: '#3b82f6', lineWidth: 1, values: tenkan },
-          { key: 'kijun', label: 'Kijun', kind: 'line', color: '#ef4444', lineWidth: 1, values: kijun },
-          { key: 'spanA', label: 'Span A', kind: 'line', color: 'rgba(34,197,94,0.75)', lineWidth: 1, values: spanA },
-          { key: 'spanB', label: 'Span B', kind: 'line', color: 'rgba(239,68,68,0.75)', lineWidth: 1, values: spanB },
+          { key: 'tenkan', label: 'T', kind: 'line', color: '#3b82f6', lineWidth: 1, values: tenkan },
+          { key: 'kijun', label: 'K', kind: 'line', color: '#ef4444', lineWidth: 1, values: kijun },
+          { key: 'spanA', label: 'A', kind: 'line', color: 'rgba(34,197,94,0.8)', lineWidth: 1, values: spanA, futurePoints: spanAFuturePts },
+          { key: 'spanB', label: 'B', kind: 'line', color: 'rgba(239,68,68,0.8)', lineWidth: 1, values: spanB, futurePoints: spanBFuturePts },
         ],
+        cloud: {
+          times: [...bars.map((b) => b.time), ...futureTimes],
+          spanA: [...spanA, ...futureSpanA],
+          spanB: [...spanB, ...futureSpanB],
+        },
       };
     }
     case 'psar': {

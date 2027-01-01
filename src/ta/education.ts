@@ -72,6 +72,13 @@ export const INDICATOR_EDUCATION: Record<string, EducationEntry> = {
     howToRead:
       'Buyers often view price above VWAP as bullish control and below as bearish pressure. Optional σ bands highlight stretched moves likely to mean-revert or confirm breakouts.',
   },
+  avwap: {
+    title: 'Anchored VWAP',
+    badge: 'Overlay',
+    what: 'Volume-weighted average price starting from a specific anchor event (YTD start, Swing Low/High, Last Earnings, or N bars ago).',
+    howToRead:
+      'Reveals the average cost basis of traders who entered since a key catalyst or turning point. Anchored VWAPs often act as magnetic support in uptrends and overhead supply in downtrends.',
+  },
   bb: {
     title: 'Bollinger Bands',
     badge: 'Overlay',
@@ -611,6 +618,42 @@ export const STATS_EDUCATION = {
       badge: 'Risk-Adj.',
       what: 'Estimated excess return (assuming a 4% annual risk-free rate) per unit of annualized volatility.',
       howToRead: 'Above 1.0 suggests solid reward relative to risk; below 0 means returns lagged the risk-free baseline.',
+    },
+    'Sharpe (Rf 4%)': {
+      title: 'Sharpe Ratio (Rf = 4.0%)',
+      badge: 'Risk-Adj.',
+      what: 'Annualized excess return above a 4.0% risk-free rate divided by annualized total volatility.',
+      howToRead: 'Above 1.0 suggests solid reward relative to total swings; below 0 means returns trailed the 4% risk-free benchmark.',
+    },
+    'Sortino (Rf 4%)': {
+      title: 'Sortino Ratio (Rf = 4.0%)',
+      badge: 'Risk-Adj.',
+      what: 'Like Sharpe, but penalizes only downside volatility below the 4% risk-free rate instead of upside spikes.',
+      howToRead: 'Higher values indicate strong return per unit of downside risk. Preferred for stocks with asymmetric upside surges.',
+    },
+    'Calmar Ratio': {
+      title: 'Calmar Ratio',
+      badge: 'Risk-Adj.',
+      what: 'Annualized return divided by the absolute maximum peak-to-trough drawdown over the analyzed window.',
+      howToRead: 'Above 1.0 means annualized gains outpaced the worst drawdown; negative values reflect net losses.',
+    },
+    'Beta (vs SPY)': {
+      title: 'Beta (vs SPY)',
+      badge: 'Benchmark',
+      what: 'Slope of bar-to-bar returns regressed against SPY (S&P 500 ETF) over overlapping dates.',
+      howToRead: '1.0 moves with the market; >1.3 amplifies swings; <0.7 behaves more defensively.',
+    },
+    'RS vs SPY': {
+      title: 'Relative Strength vs SPY',
+      badge: 'Benchmark',
+      what: 'Spread between the symbol’s return and SPY’s return over the exact same overlapping timeframe (percentage points).',
+      howToRead: 'Positive values indicate outperformance vs the S&P 500; negative values indicate underperformance.',
+    },
+    'RS vs QQQ': {
+      title: 'Relative Strength vs QQQ',
+      badge: 'Benchmark',
+      what: 'Spread between the symbol’s return and QQQ’s (Nasdaq-100 ETF) return over the exact same overlapping timeframe.',
+      howToRead: 'Positive values indicate outperformance vs large-cap tech/growth; negative values indicate lagging leadership.',
     },
     'Green Bars': {
       title: 'Green Bars %',

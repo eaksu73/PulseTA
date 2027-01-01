@@ -92,6 +92,11 @@ function writeDrawerPref(key: string, value: unknown): void {
   }
 }
 
+interface MtfEntry {
+  tf: '15m' | '1h' | '1D' | '1W';
+  summary: TechnicalSummary | null;
+}
+
 interface AnalysisDrawerProps {
   open: boolean;
   mode?: 'docked' | 'overlay' | 'inline';
@@ -104,9 +109,23 @@ interface AnalysisDrawerProps {
   bars: Bar[];
   summary: TechnicalSummary | null;
   summaryBasis?: string;
+  summaryTf?: 'daily' | 'weekly';
+  onSummaryTfChange?: (tf: 'daily' | 'weekly') => void;
+  mtfMatrix?: MtfEntry[];
+  mtfLoading?: boolean;
+  onLoadIntradayMtf?: () => void;
+  activeTimeframeLabel?: string;
   patterns: PatternMatch[];
   srLevels: SupportResistanceLevel[];
   stats: RiskStats | null;
+  benchmarksLoading?: boolean;
+  onLoadBenchmarks?: () => void;
+  plotSrOnChart?: boolean;
+  onTogglePlotSr?: () => void;
+  plotPivotsOnChart?: PivotMethod | null;
+  onTogglePlotPivots?: (method: PivotMethod) => void;
+  plotAnalystTargetsOnChart?: boolean;
+  onTogglePlotAnalystTargets?: () => void;
   fundamentals: FundamentalsPayload | null;
   fundamentalsLoading: boolean;
   fundamentalsError: string | null;
@@ -225,9 +244,23 @@ export function AnalysisDrawer({
   bars,
   summary,
   summaryBasis = 'Daily · Stationary',
+  summaryTf = 'daily',
+  onSummaryTfChange,
+  mtfMatrix = [],
+  mtfLoading = false,
+  onLoadIntradayMtf,
+  activeTimeframeLabel,
   patterns,
   srLevels,
   stats,
+  benchmarksLoading = false,
+  onLoadBenchmarks,
+  plotSrOnChart = false,
+  onTogglePlotSr,
+  plotPivotsOnChart = null,
+  onTogglePlotPivots,
+  plotAnalystTargetsOnChart = false,
+  onTogglePlotAnalystTargets,
   fundamentals,
   fundamentalsLoading,
   fundamentalsError,
@@ -251,6 +284,8 @@ export function AnalysisDrawer({
   };
   const [pivotMethod, setPivotMethod] = useState<PivotMethod>('standard');
   const [signalFilter, setSignalFilter] = useState<'all' | 'oscillator' | 'ma'>('all');
+  const [patternMinStars, setPatternMinStars] = useState<1 | 2 | 3>(1);
+  const [showPatternKey, setShowPatternKey] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState<number>(readStoredDrawerWidth);
   const [isResizing, setIsResizing] = useState(false);
   const [textSize, setTextSize] = useState<DrawerTextSize>(readStoredTextSize);
@@ -544,11 +579,29 @@ export function AnalysisDrawer({
             {summary ? (
               <>
                 <div className="rounded-xl bg-surface-2/60 border border-border p-3 flex flex-col items-center">
-                  <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                    <span>Technical Consensus</span>
-                    <InfoTooltip entry={SUMMARY_SECTION_EDUCATION.technicalConsensus} trigger="icon" placement="left" />
+                  <div className="w-full flex items-center justify-between gap-2 mb-0.5">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                      <span>Technical Consensus</span>
+                      <InfoTooltip entry={SUMMARY_SECTION_EDUCATION.technicalConsensus} trigger="icon" placement="left" />
+                    </div>
+                    {onSummaryTfChange && (
+                      <div className="inline-flex rounded-md bg-surface border border-border p-0.5 shrink-0">
+                        {(['daily', 'weekly'] as const).map((tf) => (
+                          <button
+                            key={tf}
+                            type="button"
+                            onClick={() => onSummaryTfChange(tf)}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold capitalize transition-colors ${
+                              summaryTf === tf ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'
+                            }`}
+                          >
+                            {tf === 'daily' ? '1D' : '1W'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[9px] text-fg-subtle/80 mb-1">{summaryBasis}</div>
+                  <div className="text-[9px] text-fg-subtle/80 mb-1 self-start">{summaryBasis}</div>
                   <RatingGauge score={summary.score} rating={summary.rating} />
                   <div className="grid grid-cols-3 gap-4 w-full mt-2 pt-2 border-t border-border text-center">
                     <div>
@@ -565,6 +618,65 @@ export function AnalysisDrawer({
                     </div>
                   </div>
                 </div>
+
+                {/* Multi-Timeframe Consensus Matrix */}
+                {mtfMatrix.length > 0 && (
+                  <div className="rounded-xl bg-surface-2/60 border border-border p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Multi-TF Matrix
+                      </span>
+                      {onLoadIntradayMtf &&
+                        mtfMatrix.some((m) => (m.tf === '15m' || m.tf === '1h') && !m.summary) && (
+                          <button
+                            type="button"
+                            onClick={onLoadIntradayMtf}
+                            disabled={mtfLoading}
+                            className="text-[9.5px] font-semibold text-accent hover:underline disabled:opacity-50"
+                          >
+                            {mtfLoading ? 'Loading…' : 'Load 15m/1h'}
+                          </button>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {mtfMatrix.map((m) => {
+                        const r = m.summary?.rating;
+                        const shortLabel =
+                          r === 'Strong Buy'
+                            ? 'S. Buy'
+                            : r === 'Strong Sell'
+                              ? 'S. Sell'
+                              : r ?? '—';
+                        const col = r ? ratingColor(r) : '#94a3b8';
+                        return (
+                          <div
+                            key={m.tf}
+                            className="rounded-lg bg-surface/80 border border-border px-1.5 py-1.5 text-center"
+                          >
+                            <div className="text-[9px] font-mono font-semibold text-fg-subtle">
+                              {m.tf}
+                            </div>
+                            <div
+                              className="text-[10px] font-bold leading-tight mt-0.5 truncate"
+                              style={{ color: col }}
+                            >
+                              {mtfLoading && (m.tf === '15m' || m.tf === '1h') && !m.summary
+                                ? '…'
+                                : shortLabel}
+                            </div>
+                            {m.summary && (
+                              <div className="text-[8.5px] font-mono text-fg-subtle mt-0.5 tabular-nums">
+                                <span className="text-bull">{m.summary.buyCount}</span>/
+                                {m.summary.neutralCount}/
+                                <span className="text-bear">{m.summary.sellCount}</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Wall Street Analyst Sentiment Comparison (equities only) */}
                 {isEquityForSummary && (
@@ -771,18 +883,55 @@ export function AnalysisDrawer({
                     ].map((it) => (
                       <div
                         key={it.name}
-                        className="group flex items-center justify-between px-2.5 py-1.5 text-[11px] bg-surface hover:bg-surface-2/60"
+                        title={it.tooltipNote}
+                        className="group flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-surface hover:bg-surface-2/60"
                       >
                         <InfoTooltip
-                          entry={getSummarySignalEducation(it)}
+                          entry={
+                            it.tooltipNote
+                              ? {
+                                  ...getSummarySignalEducation(it),
+                                  signalRule: it.tooltipNote,
+                                }
+                              : getSummarySignalEducation(it)
+                          }
                           trigger="label"
                           placement="left"
-                          className="text-fg-muted"
+                          className="text-fg-muted shrink-0"
                         >
                           {it.name}
                         </InfoTooltip>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono tabular-nums text-fg">{it.displayValue}</span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="text-right leading-tight">
+                            <div className="font-mono tabular-nums text-fg inline-flex items-center gap-1">
+                              <span>{it.displayValue}</span>
+                              {it.slope && (
+                                <span
+                                  title={
+                                    it.slope === 'up'
+                                      ? 'Rising slope'
+                                      : it.slope === 'down'
+                                        ? 'Falling slope'
+                                        : 'Flat slope'
+                                  }
+                                  className={`text-[10px] font-bold ${
+                                    it.slope === 'up'
+                                      ? 'text-bull'
+                                      : it.slope === 'down'
+                                        ? 'text-bear'
+                                        : 'text-fg-subtle'
+                                  }`}
+                                >
+                                  {it.slope === 'up' ? '↗' : it.slope === 'down' ? '↘' : '→'}
+                                </span>
+                              )}
+                            </div>
+                            {it.subText && (
+                              <div className="text-[9px] font-mono tabular-nums text-fg-subtle">
+                                {it.subText}
+                              </div>
+                            )}
+                          </div>
                           <ActionBadge action={it.action} />
                         </div>
                       </div>
@@ -802,9 +951,29 @@ export function AnalysisDrawer({
           <>
             {/* Key Support & Resistance */}
             <div>
-              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
-                <span>Support &amp; Resistance Zones</span>
-                <InfoTooltip entry={SIGNALS_EDUCATION.supportResistance} trigger="icon" placement="left" />
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle min-w-0">
+                  <span className="truncate">Support &amp; Resistance</span>
+                  <InfoTooltip entry={SIGNALS_EDUCATION.supportResistance} trigger="icon" placement="left" />
+                  {activeTimeframeLabel && (
+                    <span className="px-1 py-0 rounded bg-surface-2 border border-border text-[8.5px] font-mono text-fg-muted shrink-0">
+                      {activeTimeframeLabel}
+                    </span>
+                  )}
+                </div>
+                {onTogglePlotSr && srLevels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onTogglePlotSr}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 transition-colors ${
+                      plotSrOnChart
+                        ? 'bg-accent-soft border-accent/40 text-accent'
+                        : 'bg-surface-2 border-border text-fg-subtle hover:text-fg'
+                    }`}
+                  >
+                    {plotSrOnChart ? 'Plotted ✓' : 'Plot'}
+                  </button>
+                )}
               </div>
               {srLevels.length === 0 ? (
                 <div className="text-[11px] text-fg-subtle py-2">No clustered swing levels detected in this range.</div>
@@ -836,21 +1005,36 @@ export function AnalysisDrawer({
 
             {/* Pivot Points Table */}
             <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+              <div className="flex items-center justify-between gap-1.5 mb-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle min-w-0">
                   <span>Pivot Points</span>
                   <InfoTooltip entry={SIGNALS_EDUCATION.pivotPoints(pivotMethod)} trigger="icon" placement="left" />
                 </span>
-                <select
-                  value={pivotMethod}
-                  onChange={(e) => setPivotMethod(e.target.value as PivotMethod)}
-                  className="h-9 md:h-6 px-2 md:px-1.5 rounded bg-surface-2 border border-border text-base md:text-[10px] text-fg outline-none"
-                >
-                  <option value="standard" className="bg-surface">Standard</option>
-                  <option value="fibonacci" className="bg-surface">Fibonacci</option>
-                  <option value="camarilla" className="bg-surface">Camarilla</option>
-                  <option value="woodie" className="bg-surface">Woodie</option>
-                </select>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onTogglePlotPivots && pivots && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePlotPivots(pivotMethod)}
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold transition-colors ${
+                        plotPivotsOnChart === pivotMethod
+                          ? 'bg-accent-soft border-accent/40 text-accent'
+                          : 'bg-surface-2 border-border text-fg-subtle hover:text-fg'
+                      }`}
+                    >
+                      {plotPivotsOnChart === pivotMethod ? 'Plotted ✓' : 'Plot'}
+                    </button>
+                  )}
+                  <select
+                    value={pivotMethod}
+                    onChange={(e) => setPivotMethod(e.target.value as PivotMethod)}
+                    className="h-9 md:h-6 px-2 md:px-1.5 rounded bg-surface-2 border border-border text-base md:text-[10px] text-fg outline-none"
+                  >
+                    <option value="standard" className="bg-surface">Standard</option>
+                    <option value="fibonacci" className="bg-surface">Fibonacci</option>
+                    <option value="camarilla" className="bg-surface">Camarilla</option>
+                    <option value="woodie" className="bg-surface">Woodie</option>
+                  </select>
+                </div>
               </div>
               {pivots && (
                 <div className="rounded-xl border border-border divide-y divide-border overflow-hidden text-[11px]">
@@ -880,15 +1064,63 @@ export function AnalysisDrawer({
 
             {/* Candlestick Patterns */}
             <div>
-              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
-                <span>Recent Candlestick Patterns ({patterns.length})</span>
-                <InfoTooltip entry={SIGNALS_EDUCATION.candlestickPatterns} trigger="icon" placement="left" />
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle min-w-0">
+                  <span className="truncate">Patterns ({patterns.filter((p) => p.reliability >= patternMinStars).length})</span>
+                  <InfoTooltip entry={SIGNALS_EDUCATION.candlestickPatterns} trigger="icon" placement="left" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <div className="inline-flex rounded bg-surface-2 border border-border p-0.5">
+                    {([
+                      { v: 1 as const, label: 'All' },
+                      { v: 2 as const, label: '★2+' },
+                      { v: 3 as const, label: '★3' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onClick={() => setPatternMinStars(opt.v)}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
+                          patternMinStars === opt.v ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPatternKey((v) => !v)}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
+                      showPatternKey
+                        ? 'bg-accent-soft border-accent/40 text-accent'
+                        : 'bg-surface-2 border-border text-fg-subtle hover:text-fg'
+                    }`}
+                  >
+                    Key
+                  </button>
+                </div>
               </div>
-              {patterns.length === 0 ? (
-                <div className="text-[11px] text-fg-subtle py-2">No classic patterns detected.</div>
+              {showPatternKey && (
+                <div className="mb-2 rounded-lg bg-surface-2/60 border border-border px-2 py-1.5 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9.5px] text-fg-muted font-mono">
+                  <span>MS: Morning Star</span>
+                  <span>ES: Evening Star</span>
+                  <span>BE: Bull Engulfing</span>
+                  <span>SE: Bear Engulfing</span>
+                  <span>3WS: 3 White Soldiers</span>
+                  <span>3BC: 3 Black Crows</span>
+                  <span>HAM: Hammer</span>
+                  <span>SS: Shooting Star</span>
+                  <span>DOJI: Doji</span>
+                  <span>HAR: Harami</span>
+                </div>
+              )}
+              {patterns.filter((p) => p.reliability >= patternMinStars).length === 0 ? (
+                <div className="text-[11px] text-fg-subtle py-2">No classic patterns match this filter.</div>
               ) : (
                 <div className="space-y-1.5">
                   {[...patterns]
+                    .filter((p) => p.reliability >= patternMinStars)
                     .reverse()
                     .slice(0, 12)
                     .map((p, idx) => (
@@ -981,9 +1213,19 @@ export function AnalysisDrawer({
                 tone="bear"
               />
               <StatCard
-                label="Sharpe (est.)"
+                label="Sharpe (Rf 4%)"
                 value={stats.sharpeRatio.toFixed(2)}
                 tone={stats.sharpeRatio >= 1 ? 'bull' : stats.sharpeRatio < 0 ? 'bear' : 'neutral'}
+              />
+              <StatCard
+                label="Sortino (Rf 4%)"
+                value={stats.sortinoRatio.toFixed(2)}
+                tone={stats.sortinoRatio >= 1.5 ? 'bull' : stats.sortinoRatio < 0 ? 'bear' : 'neutral'}
+              />
+              <StatCard
+                label="Calmar Ratio"
+                value={stats.calmarRatio != null ? stats.calmarRatio.toFixed(2) : '—'}
+                tone={stats.calmarRatio != null ? (stats.calmarRatio >= 1 ? 'bull' : stats.calmarRatio < 0 ? 'bear' : 'neutral') : 'neutral'}
               />
               <StatCard label="Green Bars" value={`${stats.greenDayPct.toFixed(1)}%`} />
               <StatCard label="Best Bar" value={formatPercent(stats.bestBarPct)} tone="bull" />
@@ -1000,7 +1242,31 @@ export function AnalysisDrawer({
                 education={STATS_EDUCATION.cards['ATR (14) %']}
               />
               <StatCard label="Bars Analyzed" value={String(stats.barCount)} />
+              <StatCard
+                label="Beta (vs SPY)"
+                value={stats.betaVsSpy != null ? stats.betaVsSpy.toFixed(2) : '—'}
+              />
+              <StatCard
+                label="RS vs SPY"
+                value={stats.rsVsSpyPct != null ? `${stats.rsVsSpyPct >= 0 ? '+' : ''}${stats.rsVsSpyPct.toFixed(1)} pp` : '—'}
+                tone={stats.rsVsSpyPct != null ? (stats.rsVsSpyPct >= 0 ? 'bull' : 'bear') : 'neutral'}
+              />
+              <StatCard
+                label="RS vs QQQ"
+                value={stats.rsVsQqqPct != null ? `${stats.rsVsQqqPct >= 0 ? '+' : ''}${stats.rsVsQqqPct.toFixed(1)} pp` : '—'}
+                tone={stats.rsVsQqqPct != null ? (stats.rsVsQqqPct >= 0 ? 'bull' : 'bear') : 'neutral'}
+              />
             </div>
+            {onLoadBenchmarks && stats.rsVsSpyPct == null && stats.rsVsQqqPct == null && (
+              <button
+                type="button"
+                onClick={onLoadBenchmarks}
+                disabled={benchmarksLoading}
+                className="w-full py-1.5 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent disabled:opacity-50"
+              >
+                {benchmarksLoading ? 'Loading SPY & QQQ benchmarks…' : 'Load Beta & RS vs SPY / QQQ'}
+              </button>
+            )}
           </div>
         )}
 
@@ -1014,6 +1280,8 @@ export function AnalysisDrawer({
             isSampleSource={isSampleSource}
             subTab={companySubTab}
             onSubTabChange={onCompanySubTabChange}
+            plotAnalystTargetsOnChart={plotAnalystTargetsOnChart}
+            onTogglePlotAnalystTargets={onTogglePlotAnalystTargets}
             onRetry={onRetryFundamentals}
             onOpenModal={onOpenFinancialsModal}
           />

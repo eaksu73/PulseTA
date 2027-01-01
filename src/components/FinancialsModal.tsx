@@ -10,6 +10,10 @@ import {
 } from '../utils/format';
 import { AnalystsView } from './AnalystsView';
 import {
+  computeQuarterlyTtmPeriod,
+  findSameQuarterPriorYear,
+} from '../utils/financialsMath';
+import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
   STATEMENT_ROWS,
@@ -43,6 +47,7 @@ export function FinancialsModal({
 }: FinancialsModalProps) {
   const [tab, setTab] = useState<FinancialsModalTabId>(initialTab);
   const [periodType, setPeriodType] = useState<'annual' | 'quarterly'>(initialPeriodType);
+  const [deltaBasis, setDeltaBasis] = useState<'qoq' | 'yoy'>('qoq');
 
   useEffect(() => {
     if (open) {
@@ -66,12 +71,24 @@ export function FinancialsModal({
   const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
   const missingQuarters = periodType === 'quarterly' ? detectMissingQuarters(periods) : [];
   const isStatement = tab !== 'profile' && tab !== 'analysts';
+  const showTtm =
+    isStatement &&
+    periodType === 'quarterly' &&
+    (tab === 'income' || tab === 'cashflow');
+  const ttmPeriod = showTtm ? computeQuarterlyTtmPeriod(periods) : null;
+  const tablePeriods = ttmPeriod ? [...periods, ttmPeriod] : periods;
+  const prevCompPeriod =
+    periods.length >= 2
+      ? periodType === 'quarterly' && deltaBasis === 'yoy'
+        ? findSameQuarterPriorYear(periods, periods.length - 1)
+        : periods[periods.length - 2]
+      : null;
   const canExport =
     (isStatement && periods.length > 0) ||
     (tab === 'analysts' && (analyst?.actions?.length ?? 0) > 0);
   const rows = isStatement
     ? STATEMENT_ROWS[tab].filter((row) =>
-        periods.some((p) => {
+        tablePeriods.some((p) => {
           const v = p[row.key];
           return typeof v === 'number' && Number.isFinite(v);
         }),
@@ -92,9 +109,9 @@ export function FinancialsModal({
       periodType,
       rows.map((r) => ({
         label: r.label,
-        values: periods.map((p) => (typeof p[r.key] === 'number' ? (p[r.key] as number) : null)),
+        values: tablePeriods.map((p) => (typeof p[r.key] === 'number' ? (p[r.key] as number) : null)),
       })),
-      periods.map((p) => `${p.periodLabel} (${p.asOfDate})`),
+      tablePeriods.map((p) => (p.asOfDate === 'TTM' ? 'TTM (Trailing 12M)' : `${p.periodLabel} (${p.asOfDate})`)),
     );
   };
 
@@ -176,19 +193,37 @@ export function FinancialsModal({
           </div>
 
           {isStatement && (
-            <div className="inline-flex rounded-lg bg-surface border border-border p-0.5 shrink-0">
-              {(['annual', 'quarterly'] as const).map((pt) => (
-                <button
-                  key={pt}
-                  type="button"
-                  onClick={() => setPeriodType(pt)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors ${
-                    periodType === pt ? 'bg-accent-soft text-accent' : 'text-fg-subtle hover:text-fg'
-                  }`}
-                >
-                  {pt}
-                </button>
-              ))}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {periodType === 'quarterly' && (
+                <div className="inline-flex rounded-lg bg-surface border border-border p-0.5 shrink-0">
+                  {(['qoq', 'yoy'] as const).map((db) => (
+                    <button
+                      key={db}
+                      type="button"
+                      onClick={() => setDeltaBasis(db)}
+                      className={`px-2 py-1 rounded-md text-[10px] font-semibold uppercase transition-colors ${
+                        deltaBasis === db ? 'bg-accent-soft text-accent' : 'text-fg-subtle hover:text-fg'
+                      }`}
+                    >
+                      {db}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="inline-flex rounded-lg bg-surface border border-border p-0.5 shrink-0">
+                {(['annual', 'quarterly'] as const).map((pt) => (
+                  <button
+                    key={pt}
+                    type="button"
+                    onClick={() => setPeriodType(pt)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors ${
+                      periodType === pt ? 'bg-accent-soft text-accent' : 'text-fg-subtle hover:text-fg'
+                    }`}
+                  >
+                    {pt}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -222,15 +257,24 @@ export function FinancialsModal({
                         <th className="text-left font-semibold text-fg-subtle px-3 py-2.5 sticky left-0 bg-surface-2 z-10 min-w-[160px]">
                           Line Item ({statements.currency})
                         </th>
-                        {periods.map((p) => (
-                          <th key={p.asOfDate} className="text-right px-3 py-2 whitespace-nowrap">
-                            <div className="font-mono font-semibold text-fg">{p.periodLabel}</div>
-                            <div className="text-[9px] font-normal text-fg-subtle">{p.asOfDate}</div>
+                        {tablePeriods.map((p) => (
+                          <th
+                            key={p.asOfDate}
+                            className={`text-right px-3 py-2 whitespace-nowrap ${
+                              p.asOfDate === 'TTM' ? 'bg-accent-soft/60 border-l border-accent/25' : ''
+                            }`}
+                          >
+                            <div className={`font-mono font-semibold ${p.asOfDate === 'TTM' ? 'text-accent' : 'text-fg'}`}>
+                              {p.periodLabel}
+                            </div>
+                            <div className="text-[9px] font-normal text-fg-subtle">
+                              {p.asOfDate === 'TTM' ? 'Last 4Q' : p.asOfDate}
+                            </div>
                           </th>
                         ))}
                         {periods.length >= 2 && (
                           <th className="text-right font-semibold text-fg-subtle px-3 py-2.5 whitespace-nowrap">
-                            {periodType === 'annual' ? 'YoY' : 'QoQ'}
+                            {periodType === 'annual' ? 'YoY' : deltaBasis === 'yoy' ? 'YoY' : 'QoQ'}
                           </th>
                         )}
                       </tr>
@@ -238,7 +282,7 @@ export function FinancialsModal({
                     <tbody className="divide-y divide-border">
                       {rows.map((row) => {
                         const latestRaw = periods[periods.length - 1]?.[row.key];
-                        const prevRaw = periods.length >= 2 ? periods[periods.length - 2]?.[row.key] : null;
+                        const prevRaw = prevCompPeriod?.[row.key];
                         const delta = computeStatementDelta(
                           typeof latestRaw === 'number' ? latestRaw : null,
                           typeof prevRaw === 'number' ? prevRaw : null,
@@ -257,15 +301,18 @@ export function FinancialsModal({
                             >
                               {row.label}
                             </td>
-                            {periods.map((p) => {
+                            {tablePeriods.map((p) => {
                               const raw = p[row.key];
                               const val = typeof raw === 'number' ? raw : null;
+                              const isTtm = p.asOfDate === 'TTM';
                               return (
                                 <td
                                   key={p.asOfDate}
                                   className={`text-right font-mono tabular-nums px-3 py-2 whitespace-nowrap ${
-                                    row.emphasize ? 'font-semibold text-fg' : 'text-fg-muted'
-                                  } ${val != null && val < 0 ? 'text-bear' : ''}`}
+                                    isTtm ? 'bg-accent-soft/30 border-l border-accent/20 font-semibold' : ''
+                                  } ${row.emphasize ? 'font-semibold text-fg' : isTtm ? 'text-fg' : 'text-fg-muted'} ${
+                                    val != null && val < 0 ? 'text-bear' : ''
+                                  }`}
                                 >
                                   {formatStatementCell(val, row.kind, statements.currency)}
                                 </td>

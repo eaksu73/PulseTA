@@ -14,6 +14,7 @@ export declare const FUNDAMENTAL_TS_TYPES: string[];
 export declare function isIntervalAllowedForRange(range: string, interval: string): boolean;
 export declare function getAllowedIntervalsForRange(range: string): string[];
 export declare function clampIntervalForRange(range: string, interval: string): string;
+export declare function getWarmupLookbackSeconds(interval: string, warmupBars?: number): number;
 export declare function sanitizeSymbol(raw: unknown): string;
 export declare function isWithinRegularOrExtended(meta: unknown): QuoteMeta['marketState'];
 export declare function normalizeYahooChart(

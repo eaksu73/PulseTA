@@ -24,6 +24,12 @@ import {
   lookupAnalystFirm,
 } from '../data/analystDirectory';
 import { FUNDAMENTALS_EDUCATION } from '../ta/education';
+import {
+  computeRecentPtSummary,
+  filterActionsByRecency,
+  isStaleAction,
+  type RecencyFilter,
+} from '../utils/analystMetrics';
 import { formatPercent, formatPrice } from '../utils/format';
 import { InfoTooltip } from './InfoTooltip';
 import { formatRecommendationLabel } from './financialsHelpers';
@@ -38,6 +44,8 @@ interface AnalystsViewProps {
   coverage: 'full' | 'partial';
   instrumentType: string;
   initialViewMode?: 'latest' | 'all';
+  plotTargetsOnChart?: boolean;
+  onTogglePlotTargets?: () => void;
   onOpenModal?: (viewMode?: 'latest' | 'all') => void;
 }
 
@@ -210,10 +218,13 @@ export function AnalystsView({
   coverage,
   instrumentType,
   initialViewMode = 'latest',
+  plotTargetsOnChart = false,
+  onTogglePlotTargets,
   onOpenModal,
 }: AnalystsViewProps) {
   const isModal = mode === 'modal';
   const [filter, setFilter] = useState<RatingFilter>('all');
+  const [recency, setRecency] = useState<RecencyFilter>('all');
   const [viewMode, setViewMode] = useState<'latest' | 'all'>(initialViewMode);
   const [reportExpanded, setReportExpanded] = useState(false);
   const [showAllNotable, setShowAllNotable] = useState(false);
@@ -223,6 +234,7 @@ export function AnalystsView({
   }, [initialViewMode]);
 
   const actions = analyst?.actions ?? [];
+  const recentPt = useMemo(() => computeRecentPtSummary(actions), [actions]);
   const rec = formatRecommendationLabel(analyst?.recommendationKey ?? null);
   const totalRatings = analyst
     ? analyst.strongBuy + analyst.buy + analyst.hold + analyst.sell + analyst.strongSell
@@ -273,13 +285,16 @@ export function AnalystsView({
   }, [actions]);
 
   const filteredActions = useMemo(() => {
-    const source = viewMode === 'latest' ? latestByFirm : actions;
+    const source = filterActionsByRecency(
+      viewMode === 'latest' ? latestByFirm : actions,
+      recency,
+    );
     return source.filter((a) => {
       if (filter === 'all') return true;
       if (filter === 'tier1') return lookupAnalystFirm(a.firm)?.tier === 'tier1';
       return a.sentiment === filter;
     });
-  }, [actions, latestByFirm, viewMode, filter]);
+  }, [actions, latestByFirm, viewMode, filter, recency]);
 
   const displayedActions = isModal ? filteredActions : filteredActions.slice(0, 12);
 
@@ -365,12 +380,27 @@ export function AnalystsView({
 
           {targetMean != null && targetSpan != null && (
             <div className="pt-2 border-t border-border/70 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px]">
-                <InfoTooltip entry={FUNDAMENTALS_EDUCATION.priceTarget} trigger="label" placement="left" className="text-fg-subtle">
-                  12M Price Target ({currency})
-                </InfoTooltip>
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <InfoTooltip entry={FUNDAMENTALS_EDUCATION.priceTarget} trigger="label" placement="left" className="text-fg-subtle">
+                    12M Price Target ({currency})
+                  </InfoTooltip>
+                  {onTogglePlotTargets && (
+                    <button
+                      type="button"
+                      onClick={onTogglePlotTargets}
+                      className={`px-1.5 py-0 rounded border text-[9px] font-semibold transition-colors shrink-0 ${
+                        plotTargetsOnChart
+                          ? 'bg-accent-soft border-accent/40 text-accent'
+                          : 'bg-surface border-border text-fg-subtle hover:text-fg'
+                      }`}
+                    >
+                      {plotTargetsOnChart ? 'Plotted ✓' : 'Plot PT'}
+                    </button>
+                  )}
+                </div>
                 {upsidePct != null && (
-                  <span className={`font-mono font-semibold ${upsidePct >= 0 ? 'text-bull' : 'text-bear'}`}>
+                  <span className={`font-mono font-semibold shrink-0 ${upsidePct >= 0 ? 'text-bull' : 'text-bear'}`}>
                     {formatPercent(upsidePct)} vs price
                   </span>
                 )}
@@ -397,6 +427,48 @@ export function AnalystsView({
                 <span className="text-accent font-semibold">Avg {formatPrice(targetMean, 2)}</span>
                 <span>High {formatPrice(targetHigh, 2)}</span>
               </div>
+              {recentPt && (
+                <div className="mt-1.5 rounded-lg bg-surface/75 border border-border px-2.5 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-fg-subtle font-medium">
+                      Recent Target Pulse ({recentPt.windowDays}D)
+                    </span>
+                    {recentPt.medianTarget != null && (
+                      <span className="font-mono font-semibold text-fg tabular-nums">
+                        Med {formatPrice(recentPt.medianTarget, 2)}
+                        {targetCurr != null && targetCurr > 0 && (
+                          <span
+                            className={`ml-1 ${
+                              recentPt.medianTarget >= targetCurr ? 'text-bull' : 'text-bear'
+                            }`}
+                          >
+                            ({formatPercent(((recentPt.medianTarget - targetCurr) / targetCurr) * 100, 1)})
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[9.5px] font-mono">
+                    <div className="flex items-center gap-2">
+                      <span className="text-bull font-semibold">↑ {recentPt.raises} raises</span>
+                      <span className="text-bear font-semibold">↓ {recentPt.cuts} cuts</span>
+                      {(recentPt.upgrades > 0 || recentPt.downgrades > 0) && (
+                        <span className="text-fg-subtle">
+                          ({recentPt.upgrades}↑ / {recentPt.downgrades}↓ rating)
+                        </span>
+                      )}
+                    </div>
+                    {recentPt.medianTarget != null &&
+                      targetMean != null &&
+                      targetMean > 0 &&
+                      Math.abs(recentPt.medianTarget - targetMean) / targetMean >= 0.12 && (
+                        <span className="text-[9px] font-sans font-semibold text-warn">
+                          Repricing vs headline avg
+                        </span>
+                      )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -432,8 +504,13 @@ export function AnalystsView({
           {research.argusReport && (
             <div className="rounded-lg bg-surface/70 border border-border p-2.5 space-y-1">
               <div className="flex items-start justify-between gap-2">
-                <div className="text-[11px] font-semibold text-fg leading-snug">
-                  {research.argusReport.title}
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-fg leading-snug">
+                    Argus Coverage Profile
+                  </div>
+                  <div className="text-[9px] text-fg-subtle">
+                    Company profile excerpt via Yahoo · Full analyst thesis on Argus
+                  </div>
                 </div>
                 <a
                   href={argusInfo?.url || 'https://www.argusresearch.com/'}
@@ -451,7 +528,7 @@ export function AnalystsView({
               )}
               {research.argusReport.summary && (
                 <div>
-                  <p className={`text-[11px] text-fg-muted leading-relaxed ${reportExpanded ? '' : 'line-clamp-3'}`}>
+                  <p className={`text-[11px] text-fg-muted leading-relaxed ${reportExpanded ? '' : 'line-clamp-2'}`}>
                     {research.argusReport.summary}
                   </p>
                   {research.argusReport.summary.length > 180 && (
@@ -505,29 +582,51 @@ export function AnalystsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'buy', label: 'Buy' },
-                { id: 'hold', label: 'Hold' },
-                { id: 'sell', label: 'Sell' },
-                { id: 'tier1', label: 'Major Banks' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
-                  filter === f.id
-                    ? 'bg-accent-soft text-accent border-accent/40'
-                    : 'bg-surface-2/40 text-fg-subtle border-border hover:text-fg'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'buy', label: 'Buy' },
+                  { id: 'hold', label: 'Hold' },
+                  { id: 'sell', label: 'Sell' },
+                  { id: 'tier1', label: 'Major Banks' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                    filter === f.id
+                      ? 'bg-accent-soft text-accent border-accent/40'
+                      : 'bg-surface-2/40 text-fg-subtle border-border hover:text-fg'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex rounded-md bg-surface-2 border border-border p-0.5 shrink-0">
+              {(
+                [
+                  { id: '6m', label: '6M' },
+                  { id: '12m', label: '12M' },
+                  { id: 'all', label: 'All' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setRecency(r.id)}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold transition-colors ${
+                    recency === r.id ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {displayedActions.length === 0 ? (
@@ -636,7 +735,15 @@ export function AnalystsView({
                           )}
                         </td>
                         <td className="px-3 py-2 text-right font-mono text-[11px] text-fg-subtle whitespace-nowrap">
-                          {formatShortDate(a.date)}
+                          <span>{formatShortDate(a.date)}</span>
+                          {isStaleAction(a.date) && (
+                            <span
+                              className="ml-1.5 px-1 py-0 rounded bg-warn/15 text-warn text-[8.5px] font-sans font-semibold"
+                              title="Older than 12 months"
+                            >
+                              &gt;1Y
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -689,7 +796,17 @@ export function AnalystsView({
                           ? `${a.fromGrade} → ${a.toGrade || '—'}`
                           : a.toGrade || a.fromGrade || '—'}
                       </span>
-                      <span className="font-mono text-fg-subtle shrink-0">{formatShortDate(a.date)}</span>
+                      <span className="font-mono text-fg-subtle shrink-0 inline-flex items-center gap-1">
+                        {isStaleAction(a.date) && (
+                          <span
+                            className="px-1 py-0 rounded bg-warn/15 text-warn text-[8.5px] font-sans font-semibold"
+                            title="Older than 12 months"
+                          >
+                            &gt;1Y
+                          </span>
+                        )}
+                        <span>{formatShortDate(a.date)}</span>
+                      </span>
                     </div>
 
                     {(a.currentTarget != null || notable) && (

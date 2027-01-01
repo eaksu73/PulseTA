@@ -3,6 +3,7 @@ import type { IChartApi, ISeriesApi, LogicalRange, SeriesType, Time } from 'ligh
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type {
   ActiveIndicator,
+  Bar,
   ChartPayload,
   ChartType,
   ComputedIndicator,
@@ -11,6 +12,8 @@ import type {
   FundamentalsPayload,
   IndicatorDef,
   MiniQuote,
+  PivotMethod,
+  TechnicalSummary,
   TimeRangeSelection,
 } from './types/market';
 import {
@@ -23,23 +26,26 @@ import {
   getBackfillChunkSeconds,
   mergeBars,
 } from './services/marketApi';
-import { clampIntervalForRange } from './services/yahooCore.mjs';
+import { clampIntervalForRange, getWarmupLookbackSeconds } from './services/yahooCore.mjs';
 import { INDICATOR_MAP, getDefaultParams } from './ta/registry';
 import { computeIndicator } from './ta/indicators';
 import { detectCandlestickPatterns } from './ta/patterns';
 import {
+  computeBenchmarkComparison,
   computePeriodPerformance,
+  computePivotLevels,
   computeRiskStats,
   computeTechnicalSummary,
   computeVolumeProfile,
   detectSupportResistance,
+  resampleBarsToWeekly,
 } from './ta/analysis';
 import { exportBarsToCsv, formatRelativeTime } from './utils/format';
 import { TopBar } from './components/TopBar';
 import { ChartToolbar } from './components/ChartToolbar';
 import { DrawingRail } from './components/DrawingRail';
 import { PeriodPerformanceBar } from './components/PeriodPerformanceBar';
-import { MainChart } from './components/MainChart';
+import { MainChart, type PlottedPriceLine } from './components/MainChart';
 import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
@@ -110,11 +116,28 @@ export function App() {
   const [range, setRange] = useState<string>('1y');
   const [interval, setIntervalState] = useState<string>('1d');
   const [chartType, setChartType] = useState<ChartType>('candlestick');
+  const [priceScaleMode, setPriceScaleMode] = useState<'linear' | 'log'>(() =>
+    readStorage('pulseta:priceScale', 'linear'),
+  );
   const [theme, setTheme] = useState<'dark' | 'light'>(() => readStorage('pulseta:theme', 'dark'));
 
   const [payload, setPayload] = useState<ChartPayload | null>(null);
+  const [initialStartTime, setInitialStartTime] = useState<number | null>(null);
   const [consensusBars, setConsensusBars] = useState<ChartPayload['bars']>([]);
   const [consensusRefreshKey, setConsensusRefreshKey] = useState(0);
+  const [summaryTf, setSummaryTf] = useState<'daily' | 'weekly'>('daily');
+  const [mtfIntraday, setMtfIntraday] = useState<{
+    s15m: TechnicalSummary | null;
+    s1h: TechnicalSummary | null;
+    loading: boolean;
+  }>({ s15m: null, s1h: null, loading: false });
+  const mtfCacheRef = useRef<Map<string, { s15m: TechnicalSummary | null; s1h: TechnicalSummary | null }>>(new Map());
+  const [benchmarks, setBenchmarks] = useState<{ spy: Bar[]; qqq: Bar[]; loading: boolean }>({
+    spy: [],
+    qqq: [],
+    loading: false,
+  });
+  const benchmarkCacheRef = useRef<Map<string, { spy: Bar[]; qqq: Bar[] }>>(new Map());
   const [loadedDatasetKey, setLoadedDatasetKey] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
@@ -132,6 +155,10 @@ export function App() {
   const [editingUid, setEditingUid] = useState<string | null>(null);
 
   const [showPatterns, setShowPatterns] = useState(false);
+  const [showEvents, setShowEvents] = useState<boolean>(() => readStorage('pulseta:showEvents', true));
+  const [plotSrOnChart, setPlotSrOnChart] = useState(false);
+  const [plotPivotsOnChart, setPlotPivotsOnChart] = useState<PivotMethod | null>(null);
+  const [plotAnalystTargetsOnChart, setPlotAnalystTargetsOnChart] = useState(false);
   const [desktopDrawerOpen, setDesktopDrawerOpen] = useState<boolean>(() => readStorage('pulseta:drawerOpen', true));
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState<boolean>(false);
   const [mobileTab, setMobileTab] = useState<MobileTabId>('chart');
@@ -144,6 +171,9 @@ export function App() {
 
   const [compareSymbol, setCompareSymbol] = useState<string | null>(null);
   const [comparePayload, setComparePayload] = useState<ChartPayload | null>(null);
+  const [compareNormalized, setCompareNormalized] = useState<boolean>(() =>
+    readStorage('pulseta:compareNormalized', true),
+  );
 
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
   const [magnet, setMagnet] = useState(false);
@@ -425,6 +455,18 @@ export function App() {
     writeStorage('pulseta:drawerOpen', desktopDrawerOpen);
   }, [desktopDrawerOpen]);
 
+  useEffect(() => {
+    writeStorage('pulseta:priceScale', priceScaleMode);
+  }, [priceScaleMode]);
+
+  useEffect(() => {
+    writeStorage('pulseta:showEvents', showEvents);
+  }, [showEvents]);
+
+  useEffect(() => {
+    writeStorage('pulseta:compareNormalized', compareNormalized);
+  }, [compareNormalized]);
+
   const registerChart = useCallback(
     (
       id: string,
@@ -464,10 +506,41 @@ export function App() {
           hasMoreLeftRef.current = canLoadMore;
           setHasMoreLeft(canLoadMore);
           setLoadedDatasetKey(`${sym}|${rng}|${iv}|${reqId}`);
+          setInitialStartTime(data.bars[0]?.time ?? null);
           setVisibleRange(null);
           setFocusTime(null);
           setTimeSelection(null);
           setPayload(data);
+
+          // Prefetch ~200 historical warmup bars in the background so EMA 20/SMA 50/SMA 200/RSI 14
+          // render edge-to-edge on 1M/3M/6M/1Y/5Y without shifting the user's visible window.
+          if (
+            rng !== 'max' &&
+            canLoadMore &&
+            data.bars.length > 0 &&
+            !data.source.includes('Sample')
+          ) {
+            const gen = datasetGenRef.current;
+            const oldestTime = data.bars[0].time;
+            const lookbackSec = getWarmupLookbackSeconds(iv, 220);
+            const period2 = oldestTime - 1;
+            const period1 = Math.max(1, period2 - lookbackSec);
+            fetchChartWindow(sym, iv, period1, period2)
+              .then((chunk) => {
+                if (gen !== datasetGenRef.current || !chunk.bars.length) return;
+                setPayload((prev) => {
+                  if (!prev || gen !== datasetGenRef.current) return prev;
+                  const merged = mergeBars(prev.bars, chunk.bars);
+                  const nextMore = chunk.hasMoreLeft !== false;
+                  hasMoreLeftRef.current = nextMore;
+                  setHasMoreLeft(nextMore);
+                  return merged.prependedCount > 0 ? { ...prev, bars: merged.bars } : prev;
+                });
+              })
+              .catch(() => {
+                // Silent warmup failure — initial chart remains fully usable
+              });
+          }
         }
       } catch (err) {
         if (reqId === loadReqIdRef.current) {
@@ -569,6 +642,10 @@ export function App() {
     ? mobileTab === 'summary'
     : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'summary';
 
+  const statsVisible = isMobile
+    ? mobileTab === 'stats'
+    : (isDesktop ? desktopDrawerOpen : tabletDrawerOpen) && drawerTab === 'stats';
+
   const isEquitySymbol =
     !isSampleSource && (quote?.instrumentType || '').toUpperCase() === 'EQUITY';
 
@@ -619,11 +696,95 @@ export function App() {
   useEffect(() => {
     if (isSampleSource) return;
     // Always load when user opens Info / FinancialsModal; in Server mode, also
-    // auto-load for equities when Summary is visible so Wall Street sentiment compares live.
-    const shouldAutoLoad = infoVisible || (!IS_SINGLE_FILE && summaryVisible && isEquitySymbol);
+    // auto-load for equities when Summary is visible or chart Events pins are enabled.
+    const shouldAutoLoad =
+      infoVisible || (!IS_SINGLE_FILE && isEquitySymbol && (summaryVisible || showEvents));
     if (!shouldAutoLoad) return;
     loadFundamentalsForSymbol(symbol, false);
-  }, [infoVisible, summaryVisible, isEquitySymbol, isSampleSource, symbol, loadFundamentalsForSymbol]);
+  }, [infoVisible, summaryVisible, showEvents, isEquitySymbol, isSampleSource, symbol, loadFundamentalsForSymbol]);
+
+  const loadIntradayMtf = useCallback(
+    async (sym: string, force = false) => {
+      const key = sym.trim().toUpperCase();
+      if (!key) return;
+      if (!force) {
+        const hit = mtfCacheRef.current.get(key);
+        if (hit) {
+          setMtfIntraday({ ...hit, loading: false });
+          return;
+        }
+      }
+      setMtfIntraday((prev) => ({ ...prev, loading: true }));
+      const [r15, r1h] = await Promise.allSettled([
+        fetchChartData(key, '5d', '15m', force),
+        fetchChartData(key, '3mo', '1h', force),
+      ]);
+      const s15m =
+        r15.status === 'fulfilled' && r15.value.bars.length >= 20
+          ? computeTechnicalSummary(r15.value.bars)
+          : null;
+      const s1h =
+        r1h.status === 'fulfilled' && r1h.value.bars.length >= 20
+          ? computeTechnicalSummary(r1h.value.bars)
+          : null;
+      mtfCacheRef.current.set(key, { s15m, s1h });
+      if (symbolRef.current.trim().toUpperCase() === key) {
+        setMtfIntraday({ s15m, s1h, loading: false });
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const key = symbol.trim().toUpperCase();
+    const hit = mtfCacheRef.current.get(key);
+    if (hit) {
+      setMtfIntraday({ ...hit, loading: false });
+    } else {
+      setMtfIntraday({ s15m: null, s1h: null, loading: false });
+    }
+    if (!isSampleSource && !IS_SINGLE_FILE && summaryVisible && !hit) {
+      loadIntradayMtf(key, false);
+    }
+  }, [symbol, summaryVisible, isSampleSource, loadIntradayMtf]);
+
+  const loadBenchmarks = useCallback(
+    async (rng: string, iv: string) => {
+      const key = `${rng}|${iv}`;
+      const hit = benchmarkCacheRef.current.get(key);
+      if (hit) {
+        setBenchmarks({ ...hit, loading: false });
+        return;
+      }
+      setBenchmarks((prev) => ({ ...prev, loading: true }));
+      const [spyRes, qqqRes] = await Promise.allSettled([
+        fetchChartData('SPY', rng, iv, false),
+        fetchChartData('QQQ', rng, iv, false),
+      ]);
+      const spy = spyRes.status === 'fulfilled' ? spyRes.value.bars : [];
+      const qqq = qqqRes.status === 'fulfilled' ? qqqRes.value.bars : [];
+      benchmarkCacheRef.current.set(key, { spy, qqq });
+      setBenchmarks({ spy, qqq, loading: false });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (isSampleSource) {
+      setBenchmarks({ spy: [], qqq: [], loading: false });
+      return;
+    }
+    const key = `${range}|${interval}`;
+    const hit = benchmarkCacheRef.current.get(key);
+    if (hit) {
+      setBenchmarks({ ...hit, loading: false });
+    } else {
+      setBenchmarks({ spy: [], qqq: [], loading: false });
+      if (!IS_SINGLE_FILE && statsVisible) {
+        loadBenchmarks(range, interval);
+      }
+    }
+  }, [range, interval, statsVisible, isSampleSource, loadBenchmarks]);
 
   const handleOpenFinancialsModal = useCallback(
     (initialTab: FinancialsModalTabId = 'income', opts?: OpenFinancialsModalOptions) => {
@@ -646,6 +807,24 @@ export function App() {
     }
   }, [isMobile, isDesktop]);
 
+  const initialStartIdx = useMemo(() => {
+    if (initialStartTime == null || !bars.length) return 0;
+    const idx = bars.findIndex((b) => b.time >= initialStartTime);
+    return idx >= 0 ? idx : 0;
+  }, [bars, initialStartTime]);
+
+  const timeframeBars = useMemo(
+    () => (initialStartIdx > 0 ? bars.slice(initialStartIdx) : bars),
+    [bars, initialStartIdx],
+  );
+
+  const lastEarningsTime = useMemo(() => {
+    const past = (fundamentals?.earningsEvents || []).filter(
+      (e) => !e.isUpcoming && (!bars.length || e.date <= bars[bars.length - 1].time),
+    );
+    return past.length ? past[past.length - 1].date : null;
+  }, [fundamentals?.earningsEvents, bars]);
+
   // Compute all active indicators with per-uid structural caching so adding/removing
   // one indicator does NOT rebuild MainChart or sibling sub-panes.
   const computedCacheRef = useRef<Map<string, { sig: string; comp: ComputedIndicator }>>(new Map());
@@ -656,13 +835,14 @@ export function App() {
     for (const cfg of indicators) {
       if (!cfg.visible) continue;
       activeUids.add(cfg.uid);
-      const sig = `${cfg.id}|${cfg.color}|${JSON.stringify(cfg.params)}`;
+      const extraSig = cfg.id === 'avwap' ? `|${initialStartTime ?? ''}|${lastEarningsTime ?? ''}` : '';
+      const sig = `${cfg.id}|${cfg.color}|${JSON.stringify(cfg.params)}${extraSig}`;
       const hit = cache.get(cfg.uid);
       if (hit && hit.sig === sig && hit.comp._barsRef === bars) {
         out.push(hit.comp);
         continue;
       }
-      const comp = computeIndicator(bars, cfg);
+      const comp = computeIndicator(bars, cfg, { rangeStartTime: initialStartTime, lastEarningsTime });
       if (comp) {
         const tagged = Object.assign(comp, { _barsRef: bars });
         cache.set(cfg.uid, { sig, comp: tagged });
@@ -673,7 +853,7 @@ export function App() {
       if (!activeUids.has(uid)) cache.delete(uid);
     }
     return out;
-  }, [bars, indicators]);
+  }, [bars, indicators, initialStartTime, lastEarningsTime]);
 
   const prevOverlaysRef = useRef<ComputedIndicator[]>([]);
   const overlays = useMemo(() => {
@@ -695,9 +875,9 @@ export function App() {
     [indicators],
   );
   const volumeProfile = useMemo(() => {
-    if (!vpIndicator || !bars.length) return null;
-    return computeVolumeProfile(bars, Number(vpIndicator.params.bins) || 28);
-  }, [vpIndicator, bars]);
+    if (!vpIndicator || !timeframeBars.length) return null;
+    return computeVolumeProfile(timeframeBars, Number(vpIndicator.params.bins) || 28);
+  }, [vpIndicator, timeframeBars]);
 
   const hasVolumePane = panes.some((p) => p.def.id === 'volume');
   const visibleIndicatorCount = useMemo(() => indicators.filter((a) => a.visible).length, [indicators]);
@@ -715,29 +895,106 @@ export function App() {
   }, []);
 
   // Automated TA Analytics (Technical Consensus uses stationary 2Y daily history)
-  const patterns = useMemo(() => detectCandlestickPatterns(bars), [bars]);
-  const summary = useMemo(
+  const patterns = useMemo(() => detectCandlestickPatterns(timeframeBars), [timeframeBars]);
+  const dailySummary = useMemo(
     () =>
       consensusBars.length >= 20
         ? computeTechnicalSummary(consensusBars)
         : payload?.source.includes('Sample')
-          ? computeTechnicalSummary(bars)
+          ? computeTechnicalSummary(timeframeBars)
           : null,
-    [consensusBars, bars, payload?.source],
+    [consensusBars, timeframeBars, payload?.source],
   );
-  const srLevels = useMemo(() => detectSupportResistance(bars), [bars]);
-  const stats = useMemo(
+  const weeklyBars = useMemo(() => resampleBarsToWeekly(consensusBars), [consensusBars]);
+  const weeklySummary = useMemo(
+    () => (weeklyBars.length >= 20 ? computeTechnicalSummary(weeklyBars) : null),
+    [weeklyBars],
+  );
+  const summary = summaryTf === 'weekly' && weeklySummary ? weeklySummary : dailySummary;
+  const mtfMatrix = useMemo(
+    () => [
+      { tf: '15m' as const, summary: mtfIntraday.s15m },
+      { tf: '1h' as const, summary: mtfIntraday.s1h },
+      { tf: '1D' as const, summary: dailySummary },
+      { tf: '1W' as const, summary: weeklySummary },
+    ],
+    [mtfIntraday.s15m, mtfIntraday.s1h, dailySummary, weeklySummary],
+  );
+  const srLevels = useMemo(() => detectSupportResistance(timeframeBars, 6, { balanced: true }), [timeframeBars]);
+
+  const plottedPriceLines = useMemo<PlottedPriceLine[]>(() => {
+    const out: PlottedPriceLine[] = [];
+    if (plotSrOnChart) {
+      srLevels.forEach((lvl, i) => {
+        out.push({
+          key: `sr_${i}`,
+          price: lvl.price,
+          color: lvl.type === 'resistance' ? 'rgba(239,68,68,0.65)' : 'rgba(34,197,94,0.65)',
+          style: 'dashed',
+          title: `${lvl.type === 'resistance' ? 'R' : 'S'} ${lvl.touches}x`,
+        });
+      });
+    }
+    if (plotPivotsOnChart && timeframeBars.length >= 2) {
+      const piv = computePivotLevels(timeframeBars, plotPivotsOnChart);
+      if (piv) {
+        piv.resistances.forEach((r) =>
+          out.push({ key: `piv_${r.label}`, price: r.value, color: 'rgba(239,68,68,0.5)', style: 'dotted', title: r.label }),
+        );
+        out.push({ key: 'piv_P', price: piv.pivot, color: 'rgba(245,158,11,0.8)', style: 'solid', title: 'P' });
+        piv.supports.forEach((s) => {
+          if (s.value != null && s.value > 0) {
+            out.push({ key: `piv_${s.label}`, price: s.value, color: 'rgba(34,197,94,0.5)', style: 'dotted', title: s.label });
+          }
+        });
+      }
+    }
+    if (plotAnalystTargetsOnChart && fundamentals?.analyst) {
+      const an = fundamentals.analyst;
+      if (an.targetHigh != null && an.targetHigh > 0) {
+        out.push({ key: 'pt_hi', price: an.targetHigh, color: 'rgba(168,85,247,0.75)', style: 'dashed', title: 'PT High' });
+      }
+      if (an.targetMean != null && an.targetMean > 0) {
+        out.push({ key: 'pt_avg', price: an.targetMean, color: 'rgba(59,130,246,0.85)', style: 'dashed', title: 'PT Avg' });
+      }
+      if (an.targetLow != null && an.targetLow > 0) {
+        out.push({ key: 'pt_lo', price: an.targetLow, color: 'rgba(245,158,11,0.75)', style: 'dashed', title: 'PT Low' });
+      }
+    }
+    return out;
+  }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart, srLevels, timeframeBars, fundamentals?.analyst]);
+
+  const activePlotBadges = useMemo(() => {
+    const out: { key: string; label: string; onClear: () => void }[] = [];
+    if (plotSrOnChart) out.push({ key: 'sr', label: 'S/R', onClear: () => setPlotSrOnChart(false) });
+    if (plotPivotsOnChart) out.push({ key: 'piv', label: `Pivots (${plotPivotsOnChart})`, onClear: () => setPlotPivotsOnChart(null) });
+    if (plotAnalystTargetsOnChart) out.push({ key: 'pt', label: 'PT Bands', onClear: () => setPlotAnalystTargetsOnChart(false) });
+    return out;
+  }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart]);
+
+  const baseStats = useMemo(
     () =>
       computeRiskStats(
-        bars,
+        timeframeBars,
         quote?.fiftyTwoWeekLow ?? null,
         quote?.fiftyTwoWeekHigh ?? null,
         payload?.isIntraday ?? false,
         payload?.interval ?? interval,
         quote?.marketState,
       ),
-    [bars, quote, payload?.isIntraday, payload?.interval, interval],
+    [timeframeBars, quote, payload?.isIntraday, payload?.interval, interval],
   );
+  const stats = useMemo(() => {
+    if (!baseStats) return null;
+    const spyCmp = benchmarks.spy.length ? computeBenchmarkComparison(timeframeBars, benchmarks.spy) : null;
+    const qqqCmp = benchmarks.qqq.length ? computeBenchmarkComparison(timeframeBars, benchmarks.qqq) : null;
+    return {
+      ...baseStats,
+      betaVsSpy: spyCmp?.beta ?? null,
+      rsVsSpyPct: spyCmp?.relativeStrengthPct ?? null,
+      rsVsQqqPct: qqqCmp?.relativeStrengthPct ?? null,
+    };
+  }, [baseStats, timeframeBars, benchmarks.spy, benchmarks.qqq]);
 
   // Selected timeframe performance — acts as a MOVING WINDOW over the currently visible bars as you pan
   const fullPeriodPerf = useMemo(() => {
@@ -746,19 +1003,26 @@ export function App() {
       '1d': '1D', '5d': '5D', '1mo': '1M', '3mo': '3M', '6mo': '6M',
       ytd: 'YTD', '1y': '1Y', '2y': '2Y', '5y': '5Y', '10y': '10Y', max: 'MAX',
     };
-    const fromIdx = visibleRange ? Math.max(0, Math.min(bars.length - 1, visibleRange.from)) : 0;
+    const fromIdx = visibleRange
+      ? Math.max(0, Math.min(bars.length - 1, visibleRange.from))
+      : initialStartIdx;
     const toIdx = visibleRange ? Math.max(fromIdx, Math.min(bars.length - 1, visibleRange.to)) : bars.length - 1;
     const visibleSlice = bars.slice(fromIdx, toIdx + 1);
-    const atLiveEdge = toIdx >= bars.length - 1 && fromIdx <= 0;
-    const isZoomed = visibleRange != null && bars.length > 10 && (fromIdx > 2 || toIdx < bars.length - 3);
-    return computePeriodPerformance(visibleSlice.length ? visibleSlice : bars, {
+    const atLiveEdge = toIdx >= bars.length - 1 && Math.abs(fromIdx - initialStartIdx) <= 2;
+    const isZoomed =
+      visibleRange != null &&
+      timeframeBars.length > 10 &&
+      (Math.abs(fromIdx - initialStartIdx) > 3 || toIdx < bars.length - 3);
+    return computePeriodPerformance(visibleSlice.length ? visibleSlice : timeframeBars, {
       label: isZoomed ? 'View' : (labelMap[range] || range.toUpperCase()),
       isCustom: isZoomed,
       isIntraday: payload?.isIntraday ?? false,
       interval: payload?.interval ?? interval,
       baselinePrice: range === '1d' && atLiveEdge ? quote?.previousClose ?? null : null,
     });
-  }, [bars, visibleRange, range, quote?.previousClose, payload?.isIntraday, payload?.interval, interval]);
+  }, [bars, timeframeBars, initialStartIdx, visibleRange, range, quote?.previousClose, payload?.isIntraday, payload?.interval, interval]);
+
+  const activeTimeframeLabel = `${range.toUpperCase()} · ${interval === '1wk' ? '1W' : interval === '1mo' ? '1M' : interval === '1d' ? '1D' : interval}`;
 
   // Handlers
   const handleChangeRange = (nextRange: string) => {
@@ -866,8 +1130,8 @@ export function App() {
     const usedColors = new Set(overlays.map((o) => o.plots[0]?.color.toLowerCase()).filter(Boolean));
     const preferred = ['#ec4899', '#06b6d4', '#14b8a6', '#a855f7', '#eab308'];
     const color = preferred.find((c) => !usedColors.has(c)) || '#ec4899';
-    return { symbol: compareSymbol, color, bars: comparePayload.bars };
-  }, [compareSymbol, comparePayload, overlays]);
+    return { symbol: compareSymbol, color, bars: comparePayload.bars, normalized: compareNormalized };
+  }, [compareSymbol, comparePayload, overlays, compareNormalized]);
 
   // Escape key returns to crosshair mode / cancels range select / clears selection
   useEffect(() => {
@@ -940,12 +1204,16 @@ export function App() {
         range={range}
         interval={interval}
         chartType={chartType}
+        priceScaleMode={priceScaleMode}
+        logScaleDisabled={Boolean(compareSymbol && compareNormalized)}
         activeIndicatorCount={visibleIndicatorCount}
         indicatorsHidden={effectiveHidden}
         onToggleIndicatorsHidden={() => setIndicatorsHidden((v) => !v)}
         showPatterns={showPatterns}
+        showEvents={showEvents}
         rangeSelectMode={rangeSelectMode}
         compareSymbol={compareSymbol}
+        compareNormalized={compareNormalized}
         isPhone={isPhone}
         isMobile={isMobile}
         isDesktop={isDesktop}
@@ -955,8 +1223,10 @@ export function App() {
         onChangeRange={handleChangeRange}
         onChangeInterval={(iv) => setIntervalState(clampIntervalForRange(range, iv))}
         onChangeChartType={setChartType}
+        onTogglePriceScaleMode={() => setPriceScaleMode((m) => (m === 'log' ? 'linear' : 'log'))}
         onOpenIndicators={() => setIndicatorsOpen(true)}
         onTogglePatterns={() => setShowPatterns((v) => !v)}
+        onToggleEvents={() => setShowEvents((v) => !v)}
         onToggleRangeSelect={() => {
           setActiveTool('cursor');
           setRangeSelectMode((v) => !v);
@@ -967,6 +1237,7 @@ export function App() {
           if (isMobile) setMobileTab('chart');
         }}
         onSetCompare={(s) => setCompareSymbol(s)}
+        onToggleCompareNormalized={() => setCompareNormalized((v) => !v)}
         onExportCsv={() => bars.length && exportBarsToCsv(symbol, range, interval, bars)}
         onResetView={() => setResetSignal((n) => n + 1)}
       />
@@ -1057,19 +1328,28 @@ export function App() {
                 datasetKey={datasetKey}
                 symbol={quote?.symbol || symbol}
                 bars={bars}
+                initialStartTime={initialStartTime}
                 chartType={chartType}
+                priceScaleMode={priceScaleMode}
+                interval={payload?.interval ?? interval}
                 theme={theme}
                 intraday={payload?.isIntraday ?? false}
                 timezone={quote?.timezone}
                 priceHint={quote?.priceHint ?? 2}
-                showTimeAxis={displayedPanes.length === 0}
+                showTimeAxis={displayedPanes.length === 0 || (!isMobile && displayedPanes.length >= 3)}
                 showVolumeOverlay={!hasVolumePane}
                 overlays={displayedOverlays}
                 patterns={patterns}
                 showPatterns={showPatterns}
+                showEvents={showEvents}
+                events={payload?.events || []}
+                earningsEvents={fundamentals?.earningsEvents || []}
                 focusTime={focusTime}
                 focusSeq={focusSeq}
                 volumeProfile={displayedVolumeProfile}
+                vpIndicator={effectiveHidden ? null : vpIndicator}
+                plottedPriceLines={plottedPriceLines}
+                activePlotBadges={activePlotBadges}
                 compare={compareSeries}
                 activeTool={activeTool}
                 rangeSelectMode={rangeSelectMode}
@@ -1098,38 +1378,64 @@ export function App() {
                 onConfigureIndicator={(uid) => setEditingUid(uid)}
                 onRemoveIndicator={handleRemoveIndicator}
                 onClearCompare={() => setCompareSymbol(null)}
+                onToggleCompareNormalized={() => setCompareNormalized((v) => !v)}
                 registerChart={registerChart}
                 onLogicalRangeChange={handleLogicalRangeChange}
                 onHoverTime={handleHoverTime}
                 resetSignal={resetSignal}
               />
 
-              {/* Synchronized Sub-Panes */}
-              {displayedPanes.map((pane, idx) => (
-                <IndicatorPane
-                  key={pane.uid}
-                  datasetKey={datasetKey}
-                  indicator={pane}
-                  bars={bars}
-                  theme={theme}
-                  height={
-                    Math.min(
-                      160,
-                      Math.max(100, indicators.find((a) => a.uid === pane.uid)?.paneHeight || 124),
-                    )
-                  }
-                  showTimeAxis={idx === displayedPanes.length - 1}
-                  intraday={payload?.isIntraday ?? false}
-                  isCompact={isCompact}
-                  isMobile={isMobile}
-                  getMainLogicalRange={getMainLogicalRange}
-                  registerChart={registerChart}
-                  onLogicalRangeChange={handleLogicalRangeChange}
-                  onHoverTime={handleHoverTime}
-                  onConfigure={(uid) => setEditingUid(uid)}
-                  onRemove={handleRemoveIndicator}
-                />
-              ))}
+              {/* Synchronized Sub-Panes (compact scroll stack when 3+ panes on desktop/tablet) */}
+              {!isMobile && displayedPanes.length >= 3 ? (
+                <div className="max-h-[46%] overflow-y-auto shrink-0 border-t border-border">
+                  {displayedPanes.map((pane, idx) => (
+                    <IndicatorPane
+                      key={pane.uid}
+                      datasetKey={datasetKey}
+                      indicator={pane}
+                      bars={bars}
+                      theme={theme}
+                      height={displayedPanes.length >= 4 ? 92 : 104}
+                      showTimeAxis={idx === displayedPanes.length - 1}
+                      intraday={payload?.isIntraday ?? false}
+                      isCompact={isCompact}
+                      isMobile={isMobile}
+                      getMainLogicalRange={getMainLogicalRange}
+                      registerChart={registerChart}
+                      onLogicalRangeChange={handleLogicalRangeChange}
+                      onHoverTime={handleHoverTime}
+                      onConfigure={(uid) => setEditingUid(uid)}
+                      onRemove={handleRemoveIndicator}
+                    />
+                  ))}
+                </div>
+              ) : (
+                displayedPanes.map((pane, idx) => (
+                  <IndicatorPane
+                    key={pane.uid}
+                    datasetKey={datasetKey}
+                    indicator={pane}
+                    bars={bars}
+                    theme={theme}
+                    height={
+                      Math.min(
+                        160,
+                        Math.max(100, indicators.find((a) => a.uid === pane.uid)?.paneHeight || 124),
+                      )
+                    }
+                    showTimeAxis={idx === displayedPanes.length - 1}
+                    intraday={payload?.isIntraday ?? false}
+                    isCompact={isCompact}
+                    isMobile={isMobile}
+                    getMainLogicalRange={getMainLogicalRange}
+                    registerChart={registerChart}
+                    onLogicalRangeChange={handleLogicalRangeChange}
+                    onHoverTime={handleHoverTime}
+                    onConfigure={(uid) => setEditingUid(uid)}
+                    onRemove={handleRemoveIndicator}
+                  />
+                ))
+              )}
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-fg-subtle">
@@ -1157,10 +1463,24 @@ export function App() {
             quote={quote}
             bars={bars}
             summary={summary}
-            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : summaryTf === 'weekly' ? 'Weekly · Stationary' : 'Daily · Stationary'}
+            summaryTf={summaryTf}
+            onSummaryTfChange={setSummaryTf}
+            mtfMatrix={mtfMatrix}
+            mtfLoading={mtfIntraday.loading}
+            onLoadIntradayMtf={!isSampleSource ? () => loadIntradayMtf(symbol, false) : undefined}
+            activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            benchmarksLoading={benchmarks.loading}
+            onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
+            plotSrOnChart={plotSrOnChart}
+            onTogglePlotSr={() => setPlotSrOnChart((v) => !v)}
+            plotPivotsOnChart={plotPivotsOnChart}
+            onTogglePlotPivots={(m) => setPlotPivotsOnChart((cur) => (cur === m ? null : m))}
+            plotAnalystTargetsOnChart={plotAnalystTargetsOnChart}
+            onTogglePlotAnalystTargets={() => setPlotAnalystTargetsOnChart((v) => !v)}
             fundamentals={fundamentals}
             fundamentalsLoading={fundamentalsLoading}
             fundamentalsError={fundamentalsError}
@@ -1190,10 +1510,24 @@ export function App() {
             quote={quote}
             bars={bars}
             summary={summary}
-            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : summaryTf === 'weekly' ? 'Weekly · Stationary' : 'Daily · Stationary'}
+            summaryTf={summaryTf}
+            onSummaryTfChange={setSummaryTf}
+            mtfMatrix={mtfMatrix}
+            mtfLoading={mtfIntraday.loading}
+            onLoadIntradayMtf={!isSampleSource ? () => loadIntradayMtf(symbol, false) : undefined}
+            activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            benchmarksLoading={benchmarks.loading}
+            onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
+            plotSrOnChart={plotSrOnChart}
+            onTogglePlotSr={() => setPlotSrOnChart((v) => !v)}
+            plotPivotsOnChart={plotPivotsOnChart}
+            onTogglePlotPivots={(m) => setPlotPivotsOnChart((cur) => (cur === m ? null : m))}
+            plotAnalystTargetsOnChart={plotAnalystTargetsOnChart}
+            onTogglePlotAnalystTargets={() => setPlotAnalystTargetsOnChart((v) => !v)}
             fundamentals={fundamentals}
             fundamentalsLoading={fundamentalsLoading}
             fundamentalsError={fundamentalsError}
@@ -1223,10 +1557,24 @@ export function App() {
             quote={quote}
             bars={bars}
             summary={summary}
-            summaryBasis={isSampleSource ? 'Sample · Daily' : 'Daily · Stationary'}
+            summaryBasis={isSampleSource ? 'Sample · Daily' : summaryTf === 'weekly' ? 'Weekly · Stationary' : 'Daily · Stationary'}
+            summaryTf={summaryTf}
+            onSummaryTfChange={setSummaryTf}
+            mtfMatrix={mtfMatrix}
+            mtfLoading={mtfIntraday.loading}
+            onLoadIntradayMtf={!isSampleSource ? () => loadIntradayMtf(symbol, false) : undefined}
+            activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
             stats={stats}
+            benchmarksLoading={benchmarks.loading}
+            onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
+            plotSrOnChart={plotSrOnChart}
+            onTogglePlotSr={() => setPlotSrOnChart((v) => !v)}
+            plotPivotsOnChart={plotPivotsOnChart}
+            onTogglePlotPivots={(m) => setPlotPivotsOnChart((cur) => (cur === m ? null : m))}
+            plotAnalystTargetsOnChart={plotAnalystTargetsOnChart}
+            onTogglePlotAnalystTargets={() => setPlotAnalystTargetsOnChart((v) => !v)}
             fundamentals={fundamentals}
             fundamentalsLoading={fundamentalsLoading}
             fundamentalsError={fundamentalsError}

@@ -129,6 +129,7 @@ export interface SeriesPlot {
   values: (number | null)[];
   colors?: (string | undefined)[]; // per-bar colors for histogram / trend-flip lines
   fillColor?: string;
+  futurePoints?: { time: number; value: number }[];
 }
 
 export interface ComputedIndicator {
@@ -139,6 +140,8 @@ export interface ComputedIndicator {
   levels?: { value: number; color?: string; style?: 'dashed' | 'dotted' | 'solid'; label?: string }[];
   /** Optional extra marker labels (e.g., Supertrend flip or Ichimoku cloud) */
   fillPair?: [string, string, string, string]; // [upperKey, lowerKey, bullColor, bearColor]
+  /** Optional shaded cloud projection (Ichimoku Kumo) */
+  cloud?: { times: number[]; spanA: (number | null)[]; spanB: (number | null)[] };
   /** Internal reference to bars array used for memoized caching */
   _barsRef?: Bar[];
 }
@@ -186,6 +189,9 @@ export interface SignalItem {
   displayValue: string;
   action: SignalAction;
   category: 'oscillator' | 'moving-average';
+  subText?: string;
+  slope?: 'up' | 'down' | 'flat';
+  tooltipNote?: string;
 }
 
 export interface TechnicalSummary {
@@ -233,6 +239,9 @@ export interface RiskStats {
   annualizedReturnPct: number;
   annualizedVolPct: number;
   sharpeRatio: number;
+  sharpeRiskFreeRatePct: number;
+  sortinoRatio: number;
+  calmarRatio: number | null;
   maxDrawdownPct: number;
   avgVolume: number;
   relativeVolume: number;
@@ -246,6 +255,9 @@ export interface RiskStats {
   barCount: number;
   interval?: string;
   relVolIsPartial?: boolean;
+  betaVsSpy?: number | null;
+  rsVsSpyPct?: number | null;
+  rsVsQqqPct?: number | null;
 }
 
 export interface VolumeProfileBucket {
@@ -445,6 +457,16 @@ export interface FinancialStatements {
   quarterly: FinancialPeriod[];
 }
 
+export interface EarningsEvent {
+  date: number; // Unix seconds
+  quarter: string | null;
+  epsActual: number | null;
+  epsEstimate: number | null;
+  surprisePct: number | null;
+  isUpcoming?: boolean;
+  revenueEstimate?: number | null;
+}
+
 export interface FundamentalsPayload {
   symbol: string;
   source: string;
@@ -455,5 +477,6 @@ export interface FundamentalsPayload {
   profile: CompanyProfile;
   metrics: KeyMetrics;
   analyst: AnalystConsensus | null;
+  earningsEvents: EarningsEvent[];
   statements: FinancialStatements;
 }

@@ -23,6 +23,10 @@ import {
 import { InfoTooltip } from './InfoTooltip';
 import { AnalystsView } from './AnalystsView';
 import {
+  computeLatestQuarterInflections,
+  computeQuarterlyTtmPeriod,
+} from '../utils/financialsMath';
+import {
   CHART_SERIES_BY_STATEMENT,
   GroupedBarChart,
   STATEMENT_ROWS,
@@ -49,6 +53,8 @@ interface CompanyPanelProps {
   isSampleSource?: boolean;
   subTab?: CompanySubTabId;
   onSubTabChange?: (tab: CompanySubTabId) => void;
+  plotAnalystTargetsOnChart?: boolean;
+  onTogglePlotAnalystTargets?: () => void;
   onRetry: () => void;
   onOpenModal: (initialTab?: StatementTabId | 'analysts' | 'profile', opts?: OpenFinancialsModalOptions) => void;
 }
@@ -130,6 +136,8 @@ export function CompanyPanel({
   isSampleSource = false,
   subTab: controlledSubTab,
   onSubTabChange,
+  plotAnalystTargetsOnChart = false,
+  onTogglePlotAnalystTargets,
   onRetry,
   onOpenModal,
 }: CompanyPanelProps) {
@@ -346,7 +354,12 @@ export function CompanyPanel({
 
   // Equity view
   const periods = periodType === 'annual' ? statements.annual : statements.quarterly;
-  const visiblePeriods = periods.slice(-3); // compact 3-col view inside drawer
+  const compactTtm =
+    periodType === 'quarterly' && (statementTab === 'income' || statementTab === 'cashflow')
+      ? computeQuarterlyTtmPeriod(periods)
+      : null;
+  const visiblePeriods = compactTtm ? [...periods.slice(-2), compactTtm] : periods.slice(-3); // compact 3-col view inside drawer
+  const latestInflection = computeLatestQuarterInflections(statements.quarterly);
   const missingQuarters = periodType === 'quarterly' ? detectMissingQuarters(periods) : [];
   const activeRows = STATEMENT_ROWS[statementTab].filter((row) =>
     visiblePeriods.some((p) => {
@@ -761,6 +774,69 @@ export function CompanyPanel({
             </div>
           )}
 
+          {/* Latest Quarter Inflection Callout */}
+          {latestInflection && latestInflection.items.length > 0 && (
+            <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  Latest Quarter Inflection
+                </span>
+                <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-surface border border-border text-fg-muted">
+                  {latestInflection.periodLabel}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {latestInflection.items.map((item) => {
+                  const toneCls =
+                    item.tone === 'bull'
+                      ? 'text-bull'
+                      : item.tone === 'bear'
+                        ? 'text-bear'
+                        : item.tone === 'warn'
+                          ? 'text-warn'
+                          : 'text-fg-muted';
+                  return (
+                    <div
+                      key={item.label}
+                      className="rounded-lg bg-surface/70 border border-border px-2 py-1.5"
+                      title={item.note}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] text-fg-subtle">
+                        <span className="truncate">{item.label}</span>
+                        <span className="font-mono shrink-0">{item.basis}</span>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-1 mt-0.5 font-mono tabular-nums">
+                        <span className="text-[11px] font-semibold text-fg">
+                          {formatCompactMoney(item.value, currency, 1)}
+                        </span>
+                        {item.deltaPct != null && (
+                          <span className={`text-[9.5px] font-semibold ${toneCls}`}>
+                            {formatPercent(item.deltaPct, 1)}
+                          </span>
+                        )}
+                      </div>
+                      {item.note && (
+                        <div className={`text-[9px] font-medium mt-0.5 ${toneCls}`}>
+                          {item.note}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPeriodType('quarterly');
+                  setSubTab('financials');
+                }}
+                className="w-full py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent transition-colors"
+              >
+                View Quarterly →
+              </button>
+            </div>
+          )}
+
           {/* Analyst Consensus & Price Target */}
           {analyst && (totalRatings > 0 || targetMean != null) && (
             <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2.5">
@@ -866,6 +942,8 @@ export function CompanyPanel({
           analyst={analyst}
           coverage={fundamentals.coverage}
           instrumentType={instType}
+          plotTargetsOnChart={plotAnalystTargetsOnChart}
+          onTogglePlotTargets={onTogglePlotAnalystTargets}
           onOpenModal={(vm) => onOpenModal('analysts', { analystsViewMode: vm || 'all' })}
         />
       )}
@@ -932,7 +1010,12 @@ export function CompanyPanel({
                       Metric
                     </th>
                     {visiblePeriods.map((p) => (
-                      <th key={p.asOfDate} className="text-right font-mono font-semibold text-fg-muted px-2 py-1.5 whitespace-nowrap">
+                      <th
+                        key={p.asOfDate}
+                        className={`text-right font-mono font-semibold px-2 py-1.5 whitespace-nowrap ${
+                          p.asOfDate === 'TTM' ? 'text-accent bg-accent-soft/50 border-l border-accent/25' : 'text-fg-muted'
+                        }`}
+                      >
                         {p.periodLabel}
                       </th>
                     ))}
@@ -947,12 +1030,15 @@ export function CompanyPanel({
                       {visiblePeriods.map((p) => {
                         const raw = p[row.key];
                         const val = typeof raw === 'number' ? raw : null;
+                        const isTtm = p.asOfDate === 'TTM';
                         return (
                           <td
                             key={p.asOfDate}
                             className={`text-right font-mono tabular-nums px-2 py-1.5 whitespace-nowrap ${
-                              row.emphasize ? 'font-semibold text-fg' : 'text-fg-muted'
-                            } ${val != null && val < 0 ? 'text-bear' : ''}`}
+                              isTtm ? 'bg-accent-soft/25 border-l border-accent/20 font-semibold' : ''
+                            } ${row.emphasize ? 'font-semibold text-fg' : isTtm ? 'text-fg' : 'text-fg-muted'} ${
+                              val != null && val < 0 ? 'text-bear' : ''
+                            }`}
                           >
                             {formatStatementCell(val, row.kind, statements.currency)}
                           </td>

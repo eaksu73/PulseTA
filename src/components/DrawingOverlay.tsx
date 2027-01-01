@@ -8,7 +8,14 @@ import type {
   TimeRangeSelection,
   VolumeProfileBucket,
 } from '../types/market';
-import { formatPercent, formatPrice, formatShortTime, formatSignedPrice } from '../utils/format';
+import { getBarsPerYear } from '../ta/analysis';
+import { formatPercent, formatPrice, formatShortTime, formatSignedPrice, formatVolume } from '../utils/format';
+
+export interface CloudSeriesData {
+  times: number[];
+  spanA: (number | null)[];
+  spanB: (number | null)[];
+}
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
@@ -21,6 +28,9 @@ interface DrawingOverlayProps {
   magnet: boolean;
   drawings: DrawingObject[];
   volumeProfile: VolumeProfileBucket[] | null;
+  clouds?: CloudSeriesData[];
+  priceScaleMode?: 'linear' | 'log';
+  interval?: string;
   theme: 'dark' | 'light';
   priceHint: number;
   intraday: boolean;
@@ -80,6 +90,9 @@ export function DrawingOverlay({
   magnet,
   drawings,
   volumeProfile,
+  clouds,
+  priceScaleMode = 'linear',
+  interval,
   theme,
   priceHint,
   intraday,
@@ -238,11 +251,56 @@ export function DrawingOverlay({
     ctx.rect(0, 0, plotW, plotH);
     ctx.clip();
 
+    // 0.5 Ichimoku Kumo Cloud shading (behind Volume Profile & drawings)
+    if (clouds && clouds.length > 0 && bars.length > 0) {
+      const nBars = bars.length;
+      const timeToX = (t: number, idx: number): number | null => {
+        const direct = chart.timeScale().timeToCoordinate(t as Time);
+        if (direct != null) return direct;
+        return chart.timeScale().logicalToCoordinate(idx as unknown as import('lightweight-charts').Logical);
+      };
+      for (const cloud of clouds) {
+        const len = Math.min(cloud.times.length, cloud.spanA.length, cloud.spanB.length);
+        for (let i = 1; i < len; i++) {
+          const a0 = cloud.spanA[i - 1];
+          const b0 = cloud.spanB[i - 1];
+          const a1 = cloud.spanA[i];
+          const b1 = cloud.spanB[i];
+          if (a0 == null || b0 == null || a1 == null || b1 == null) continue;
+          const x0 = timeToX(cloud.times[i - 1], i - 1);
+          const x1 = timeToX(cloud.times[i], i);
+          if (x0 == null || x1 == null) continue;
+          if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > plotW) continue;
+          const ya0 = series.priceToCoordinate(a0);
+          const yb0 = series.priceToCoordinate(b0);
+          const ya1 = series.priceToCoordinate(a1);
+          const yb1 = series.priceToCoordinate(b1);
+          if (ya0 == null || yb0 == null || ya1 == null || yb1 == null) continue;
+          const bullish = (a0 + a1) / 2 >= (b0 + b1) / 2;
+          ctx.fillStyle = bullish ? 'rgba(34, 197, 94, 0.14)' : 'rgba(239, 68, 68, 0.14)';
+          ctx.beginPath();
+          ctx.moveTo(x0, ya0);
+          ctx.lineTo(x1, ya1);
+          ctx.lineTo(x1, yb1);
+          ctx.lineTo(x0, yb0);
+          ctx.closePath();
+          ctx.fill();
+        }
+        void nBars;
+      }
+    }
+
     // 1. Volume Profile overlay (behind drawings)
     if (volumeProfile && volumeProfile.length > 0) {
       const maxVol = Math.max(...volumeProfile.map((b) => b.totalVolume), 1);
       const vpWidth = Math.min(180, plotW * 0.24);
+      let vahPrice: number | null = null;
+      let valPrice: number | null = null;
       for (const b of volumeProfile) {
+        if (b.inValueArea) {
+          if (vahPrice == null || b.priceHigh > vahPrice) vahPrice = b.priceHigh;
+          if (valPrice == null || b.priceLow < valPrice) valPrice = b.priceLow;
+        }
         const yTop = series.priceToCoordinate(b.priceHigh);
         const yBot = series.priceToCoordinate(b.priceLow);
         if (yTop == null || yBot == null) continue;
@@ -272,6 +330,26 @@ export function DrawingOverlay({
           ctx.fillText(`POC ${formatPrice(b.priceMid, priceHint)}`, 8, y + barH / 2 - 4);
         }
       }
+
+      // Draw VAH / VAL dashed lines for the 70% Value Area
+      const drawVaLine = (price: number | null, label: string) => {
+        if (price == null) return;
+        const y = series.priceToCoordinate(price);
+        if (y == null || y < 0 || y > plotH) return;
+        ctx.strokeStyle = 'rgba(99, 102, 241, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(129, 140, 248, 0.95)';
+        ctx.font = '600 9.5px Inter, sans-serif';
+        ctx.fillText(`${label} ${formatPrice(price, priceHint)}`, 8, Math.max(11, y - 3));
+      };
+      drawVaLine(vahPrice, 'VAH');
+      drawVaLine(valPrice, 'VAL');
     }
 
     // 1.5 Manual Time Range Selection Highlight Band
@@ -343,22 +421,44 @@ export function DrawingOverlay({
         const sliceBars = bars.slice(Math.min(i1, i2), Math.max(i1, i2) + 1);
         let rangeLow = Infinity;
         let rangeHigh = -Infinity;
+        let peak = startBar.close;
+        let maxDd = 0;
+        let sumVol = 0;
         for (const sb of sliceBars) {
           if (sb.low < rangeLow) rangeLow = sb.low;
           if (sb.high > rangeHigh) rangeHigh = sb.high;
+          if (sb.high > peak) peak = sb.high;
+          if (peak > 0) {
+            const dd = ((sb.low - peak) / peak) * 100;
+            if (dd < maxDd) maxDd = dd;
+          }
+          sumVol += sb.volume;
         }
+        const avgVol = sliceBars.length ? sumVol / sliceBars.length : 0;
+        const spanDays = Math.max(0, (endBar.time - startBar.time) / 86400);
+        const annRet =
+          spanDays >= 20 && startBar.close > 0 && endBar.close > 0
+            ? (Math.pow(endBar.close / startBar.close, 365 / spanDays) - 1) * 100
+            : null;
+        void getBarsPerYear(interval, intraday);
+
         const arrow = isFlat ? '' : isUp ? '▲ ' : '▼ ';
         const line1 = `${arrow}${formatPercent(pct)}   ${formatSignedPrice(diff, priceHint)}`;
         const line2 = `${formatShortTime(startBar.time, intraday)} → ${formatShortTime(endBar.time, intraday)} · ${barCount} ${barCount === 1 ? 'bar' : 'bars'}`;
         const line3 = `L ${formatPrice(rangeLow, priceHint)} – H ${formatPrice(rangeHigh, priceHint)}`;
+        const line4 =
+          annRet != null && Number.isFinite(annRet) && Math.abs(annRet) < 10000
+            ? `MaxDD ${maxDd.toFixed(1)}% · Ann ${formatPercent(annRet, 1)} · AvgV ${formatVolume(avgVol)}`
+            : `MaxDD ${maxDd.toFixed(1)}% · AvgV ${formatVolume(avgVol)}`;
 
         ctx.font = '700 12px "JetBrains Mono", monospace';
         const w1 = ctx.measureText(line1).width;
         ctx.font = '500 10px "JetBrains Mono", monospace';
         const w2 = ctx.measureText(line2).width;
         const w3 = ctx.measureText(line3).width;
-        const cardW = Math.min(Math.max(140, plotW - 12), Math.max(w1, w2, w3) + 20);
-        const cardH = 54;
+        const w4 = ctx.measureText(line4).width;
+        const cardW = Math.min(Math.max(150, plotW - 12), Math.max(w1, w2, w3, w4) + 20);
+        const cardH = 68;
         const px = Math.max(6, Math.min(plotW - cardW - 6, left + width / 2 - cardW / 2));
         const py = Math.max(8, Math.min(plotH - cardH - 8, plotW < 440 ? 58 : 86));
 
@@ -378,7 +478,8 @@ export function DrawingOverlay({
         ctx.font = '500 10px "JetBrains Mono", monospace';
         ctx.fillText(line2, px + 10, py + 33);
         ctx.fillStyle = theme === 'dark' ? '#94a3b8' : '#64748b';
-        ctx.fillText(line3, px + 10, py + 46);
+        ctx.fillText(line3, px + 10, py + 47);
+        ctx.fillText(line4, px + 10, py + 60);
         ctx.restore();
       }
     }
@@ -632,7 +733,7 @@ export function DrawingOverlay({
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, timeSelection, theme, priceHint, intraday, activeTool]);
+  }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, clouds, priceScaleMode, interval, timeSelection, theme, priceHint, intraday, activeTool]);
 
   const commitDrawing = (pts: DrawingPoint[]) => {
     if (activeTool === 'cursor') return;

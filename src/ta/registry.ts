@@ -116,6 +116,32 @@ export const INDICATOR_REGISTRY: IndicatorDef[] = [
     ],
   },
   {
+    id: 'avwap',
+    name: 'Anchored VWAP',
+    shortName: 'AVWAP',
+    category: 'overlay',
+    placement: 'main',
+    description: 'Volume-weighted average price anchored to YTD, Swing Low/High, Last Earnings, or N bars ago.',
+    defaultColor: '#f59e0b',
+    params: [
+      {
+        key: 'anchor',
+        label: 'Anchor',
+        type: 'select',
+        defaultValue: 'ytd',
+        options: [
+          { value: 'ytd', label: 'YTD Start' },
+          { value: 'swing_low', label: 'Swing Low' },
+          { value: 'swing_high', label: 'Swing High' },
+          { value: 'earnings', label: 'Last Earnings' },
+          { value: 'lookback', label: 'N Bars Ago' },
+        ],
+      },
+      { key: 'lookback', label: 'Bars Ago', type: 'number', defaultValue: 60, min: 5, max: 500 },
+      { key: 'stdDev', label: 'Band σ', type: 'number', defaultValue: 0, min: 0, max: 3, step: 0.5 },
+    ],
+  },
+  {
     id: 'bb',
     name: 'Bollinger Bands',
     shortName: 'BB',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Calendar,
   CalendarRange,
   CandlestickChart,
   Check,
@@ -24,11 +25,15 @@ interface ChartToolbarProps {
   range: string;
   interval: string;
   chartType: ChartType;
+  priceScaleMode?: 'linear' | 'log';
+  logScaleDisabled?: boolean;
   activeIndicatorCount: number;
   indicatorsHidden?: boolean;
   showPatterns: boolean;
+  showEvents?: boolean;
   rangeSelectMode: boolean;
   compareSymbol: string | null;
+  compareNormalized?: boolean;
   isPhone?: boolean;
   isMobile?: boolean;
   isDesktop?: boolean;
@@ -38,12 +43,15 @@ interface ChartToolbarProps {
   onChangeRange: (range: string) => void;
   onChangeInterval: (interval: string) => void;
   onChangeChartType: (type: ChartType) => void;
+  onTogglePriceScaleMode?: () => void;
   onOpenIndicators: () => void;
   onToggleIndicatorsHidden?: () => void;
   onTogglePatterns: () => void;
+  onToggleEvents?: () => void;
   onToggleRangeSelect: () => void;
   onToggleDrawTools?: () => void;
   onSetCompare: (symbol: string | null) => void;
+  onToggleCompareNormalized?: () => void;
   onExportCsv: () => void;
   onResetView: () => void;
 }
@@ -91,11 +99,15 @@ export function ChartToolbar({
   range,
   interval,
   chartType,
+  priceScaleMode = 'linear',
+  logScaleDisabled = false,
   activeIndicatorCount,
   indicatorsHidden = false,
   showPatterns,
+  showEvents = true,
   rangeSelectMode,
   compareSymbol,
+  compareNormalized = true,
   isPhone = false,
   isMobile = false,
   isDesktop = true,
@@ -105,12 +117,15 @@ export function ChartToolbar({
   onChangeRange,
   onChangeInterval,
   onChangeChartType,
+  onTogglePriceScaleMode,
   onOpenIndicators,
   onToggleIndicatorsHidden,
   onTogglePatterns,
+  onToggleEvents,
   onToggleRangeSelect,
   onToggleDrawTools,
   onSetCompare,
+  onToggleCompareNormalized,
   onExportCsv,
   onResetView,
 }: ChartToolbarProps) {
@@ -213,7 +228,12 @@ export function ChartToolbar({
   const currentRangeLabel = RANGES.find((r) => r.value === range)?.label || range.toUpperCase();
   const currentIntervalLabel = INTERVALS.find((iv) => iv.value === interval)?.label || interval;
   const drawActive = drawToolsOpen || activeTool !== 'cursor';
-  const hasActiveMoreTools = showPatterns || rangeSelectMode || Boolean(compareSymbol) || (indicatorsHidden && activeIndicatorCount > 0);
+  const hasActiveMoreTools =
+    showPatterns ||
+    priceScaleMode === 'log' ||
+    rangeSelectMode ||
+    Boolean(compareSymbol) ||
+    (indicatorsHidden && activeIndicatorCount > 0);
 
   const rangePills = (compact = false) => (
     <div className="flex items-center gap-0.5 bg-surface-2/70 rounded-lg p-0.5 shrink-0">
@@ -407,6 +427,48 @@ export function ChartToolbar({
         <span>Patterns</span>
       </button>
 
+      {/* Earnings / Dividend / Split Event Pins Toggle */}
+      {onToggleEvents && (
+        <button
+          type="button"
+          onClick={onToggleEvents}
+          aria-pressed={showEvents}
+          className={`h-7 px-2 rounded-lg flex items-center gap-1 text-[11px] font-medium border transition-colors shrink-0 ${
+            showEvents
+              ? 'bg-accent-soft border-accent/35 text-accent'
+              : 'bg-surface-2 border-border text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+          title="Toggle Earnings, Dividend & Split event pins on chart"
+        >
+          <Calendar className="w-3.5 h-3.5" />
+          <span>Events</span>
+        </button>
+      )}
+
+      {/* Logarithmic Price Scale Toggle */}
+      {onTogglePriceScaleMode && (
+        <button
+          type="button"
+          disabled={logScaleDisabled}
+          onClick={onTogglePriceScaleMode}
+          aria-pressed={priceScaleMode === 'log' && !logScaleDisabled}
+          title={
+            logScaleDisabled
+              ? 'Log scale unavailable in % Compare mode'
+              : 'Toggle logarithmic Y-axis price scale'
+          }
+          className={`h-7 px-2 rounded-lg flex items-center text-[11px] font-mono font-semibold border transition-colors shrink-0 ${
+            logScaleDisabled
+              ? 'bg-surface-2/40 border-border text-fg-subtle/50 cursor-not-allowed'
+              : priceScaleMode === 'log'
+                ? 'bg-accent-soft border-accent/40 text-accent'
+                : 'bg-surface-2 border-border text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+        >
+          Log
+        </button>
+      )}
+
       {/* Manual Range Select Toggle */}
       <button
         type="button"
@@ -575,6 +637,56 @@ export function ChartToolbar({
                     {showPatterns ? 'On' : 'Off'}
                   </span>
                 </button>
+
+                {onToggleEvents && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleEvents();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full min-h-[46px] px-3 rounded-xl flex items-center justify-between gap-3 hover:bg-surface-hover text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 text-sm font-medium text-fg">
+                      <Calendar className={`w-4 h-4 ${showEvents ? 'text-accent' : 'text-fg-muted'}`} />
+                      <span>Chart Events (E / D / S)</span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                        showEvents ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-fg-subtle'
+                      }`}
+                    >
+                      {showEvents ? 'On' : 'Off'}
+                    </span>
+                  </button>
+                )}
+
+                {onTogglePriceScaleMode && (
+                  <button
+                    type="button"
+                    disabled={logScaleDisabled}
+                    onClick={() => {
+                      if (logScaleDisabled) return;
+                      onTogglePriceScaleMode();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full min-h-[46px] px-3 rounded-xl flex items-center justify-between gap-3 hover:bg-surface-hover text-left transition-colors disabled:opacity-50"
+                  >
+                    <div className="flex items-center gap-2.5 text-sm font-medium text-fg">
+                      <span className="w-4 text-center font-mono text-xs font-bold text-accent">lg</span>
+                      <span>Logarithmic Scale</span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                        priceScaleMode === 'log' && !logScaleDisabled
+                          ? 'bg-accent-soft text-accent'
+                          : 'bg-surface-2 text-fg-subtle'
+                      }`}
+                    >
+                      {logScaleDisabled ? '% Mode' : priceScaleMode === 'log' ? 'Log' : 'Linear'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -864,6 +976,27 @@ export function ChartToolbar({
                     Add
                   </button>
                 </form>
+                {onToggleCompareNormalized && (
+                  <div className="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-fg-subtle">Scale Mode</span>
+                    <div className="inline-flex rounded-lg bg-surface-2 border border-border p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => { if (!compareNormalized) onToggleCompareNormalized(); }}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold ${compareNormalized ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'}`}
+                      >
+                        % Norm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { if (compareNormalized) onToggleCompareNormalized(); }}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold ${!compareNormalized ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'}`}
+                      >
+                        Dual $
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2 mt-3">
                   {['SPY', 'QQQ', '^GSPC', 'IWM', 'BTC-USD'].map((s) => (
                     <button
@@ -923,6 +1056,27 @@ export function ChartToolbar({
                   Add
                 </button>
               </form>
+              {onToggleCompareNormalized && (
+                <div className="mt-2 pt-2 border-t border-border flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-fg-subtle">Compare Mode</span>
+                  <div className="inline-flex rounded-md bg-surface-2 border border-border p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => { if (!compareNormalized) onToggleCompareNormalized(); }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${compareNormalized ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'}`}
+                    >
+                      % Norm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { if (compareNormalized) onToggleCompareNormalized(); }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${!compareNormalized ? 'bg-accent text-white' : 'text-fg-subtle hover:text-fg'}`}
+                    >
+                      Dual $
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap gap-1 mt-2">
                 {['SPY', 'QQQ', '^GSPC', 'IWM', 'BTC-USD'].map((s) => (
                   <button

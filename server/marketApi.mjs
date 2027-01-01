@@ -380,7 +380,7 @@ async function getYahooCrumbSession(force = false) {
 
 async function fetchQuoteSummary(symbol) {
   const modules =
-    'assetProfile,summaryDetail,financialData,defaultKeyStatistics,price,calendarEvents,recommendationTrend,upgradeDowngradeHistory';
+    'assetProfile,summaryDetail,financialData,defaultKeyStatistics,price,calendarEvents,recommendationTrend,upgradeDowngradeHistory,earnings,earningsHistory';
   const enc = encodeURIComponent(symbol);
 
   for (let attempt = 0; attempt < 2; attempt++) {
