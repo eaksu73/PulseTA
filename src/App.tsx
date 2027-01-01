@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, LogicalRange, SeriesType, Time } from 'lightweight-charts';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, Bell, RefreshCw, Undo2, X } from 'lucide-react';
 import type {
   ActiveIndicator,
   Bar,
@@ -16,6 +16,7 @@ import type {
   TechnicalSummary,
   TimeRangeSelection,
 } from './types/market';
+import type { AuthUser, PriceAlert, SavedLayout, WorkspaceSnapshot } from './types/workspace';
 import {
   IS_SINGLE_FILE,
   fetchChartData,
@@ -26,30 +27,49 @@ import {
   getBackfillChunkSeconds,
   mergeBars,
 } from './services/marketApi';
+import {
+  changeAccountPassword,
+  fetchAuthMe,
+  fetchWorkspace,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  saveWorkspace,
+} from './services/authApi';
 import { clampIntervalForRange, getWarmupLookbackSeconds } from './services/yahooCore.mjs';
 import { INDICATOR_MAP, getDefaultParams } from './ta/registry';
 import { computeIndicator } from './ta/indicators';
+import { computeRsi } from './ta/math';
 import { detectCandlestickPatterns } from './ta/patterns';
 import {
   computeBenchmarkComparison,
   computePeriodPerformance,
   computePivotLevels,
   computeRiskStats,
+  computeSqueezeReadiness,
   computeTechnicalSummary,
   computeVolumeProfile,
+  detectConfluenceZones,
+  detectDivergences,
   detectSupportResistance,
+  resampleBarsToMonthly,
   resampleBarsToWeekly,
 } from './ta/analysis';
 import { exportBarsToCsv, formatRelativeTime } from './utils/format';
+import { decodeWorkspaceShareHash, encodeWorkspaceShareHash } from './utils/workspaceUrl';
+import { evaluateAlertsForSymbol, formatAlertLabel } from './utils/alerts';
 import { TopBar } from './components/TopBar';
 import { ChartToolbar } from './components/ChartToolbar';
 import { DrawingRail } from './components/DrawingRail';
+import { DrawingPropertiesPopover } from './components/DrawingPropertiesPopover';
+import { AlertsPopover } from './components/AlertsPopover';
+import { AuthModal } from './components/AuthModal';
 import { PeriodPerformanceBar } from './components/PeriodPerformanceBar';
 import { MainChart, type PlottedPriceLine } from './components/MainChart';
 import { IndicatorPane } from './components/IndicatorPane';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/IndicatorSettingsModal';
-import { AnalysisDrawer, type AnalysisTabId } from './components/AnalysisDrawer';
+import { AnalysisDrawer, type AnalysisTabId, type DrawerTextSize } from './components/AnalysisDrawer';
 import type { CompanySubTabId, OpenFinancialsModalOptions } from './components/CompanyPanel';
 import { FinancialsModal, type FinancialsModalTabId } from './components/FinancialsModal';
 import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
@@ -109,15 +129,41 @@ function getInitialSymbolFromUrl(): string {
   return '^IXIC';
 }
 
+function getInitialSharedState() {
+  try {
+    return decodeWorkspaceShareHash(window.location.hash);
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
   const { isCompact, isPhone, isMobile, isTablet, isDesktop, isWideDesktop, isTouch } = useViewport();
+  const initialSharedRef = useRef(getInitialSharedState());
+  const hadUrlSymbolRef = useRef(
+    Boolean(
+      (() => {
+        try {
+          return new URLSearchParams(window.location.search).get('symbol')?.trim();
+        } catch {
+          return '';
+        }
+      })(),
+    ),
+  );
 
-  const [symbol, setSymbol] = useState<string>(getInitialSymbolFromUrl);
-  const [range, setRange] = useState<string>('1y');
-  const [interval, setIntervalState] = useState<string>('1d');
-  const [chartType, setChartType] = useState<ChartType>('candlestick');
-  const [priceScaleMode, setPriceScaleMode] = useState<'linear' | 'log'>(() =>
-    readStorage('pulseta:priceScale', 'linear'),
+  const [symbol, setSymbol] = useState<string>(
+    () => initialSharedRef.current?.symbol || getInitialSymbolFromUrl(),
+  );
+  const [range, setRange] = useState<string>(() => initialSharedRef.current?.range || '1y');
+  const [interval, setIntervalState] = useState<string>(
+    () => initialSharedRef.current?.interval || '1d',
+  );
+  const [chartType, setChartType] = useState<ChartType>(
+    () => initialSharedRef.current?.chartType || 'candlestick',
+  );
+  const [priceScaleMode, setPriceScaleMode] = useState<'linear' | 'log'>(
+    () => initialSharedRef.current?.priceScaleMode || readStorage('pulseta:priceScale', 'linear'),
   );
   const [theme, setTheme] = useState<'dark' | 'light'>(() => readStorage('pulseta:theme', 'dark'));
 
@@ -145,8 +191,8 @@ export function App() {
   const [visibleRange, setVisibleRange] = useState<{ from: number; to: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [indicators, setIndicators] = useState<ActiveIndicator[]>(() =>
-    readStorage('pulseta:indicators', DEFAULT_INDICATORS),
+  const [indicators, setIndicators] = useState<ActiveIndicator[]>(
+    () => initialSharedRef.current?.indicators || readStorage('pulseta:indicators', DEFAULT_INDICATORS),
   );
   const [indicatorsHidden, setIndicatorsHidden] = useState<boolean>(() =>
     readStorage('pulseta:indicatorsHidden', false),
@@ -155,8 +201,11 @@ export function App() {
   const [editingUid, setEditingUid] = useState<string | null>(null);
 
   const [showPatterns, setShowPatterns] = useState(false);
-  const [showEvents, setShowEvents] = useState<boolean>(() => readStorage('pulseta:showEvents', true));
+  const [showEvents, setShowEvents] = useState<boolean>(
+    () => initialSharedRef.current?.showEvents ?? readStorage('pulseta:showEvents', true),
+  );
   const [plotSrOnChart, setPlotSrOnChart] = useState(false);
+  const [plotDivergencesOnChart, setPlotDivergencesOnChart] = useState(false);
   const [plotPivotsOnChart, setPlotPivotsOnChart] = useState<PivotMethod | null>(null);
   const [plotAnalystTargetsOnChart, setPlotAnalystTargetsOnChart] = useState(false);
   const [desktopDrawerOpen, setDesktopDrawerOpen] = useState<boolean>(() => readStorage('pulseta:drawerOpen', true));
@@ -164,24 +213,62 @@ export function App() {
   const [mobileTab, setMobileTab] = useState<MobileTabId>('chart');
   const [drawToolsOpen, setDrawToolsOpen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<AnalysisTabId>('summary');
+  const [drawerWidthPref, setDrawerWidthPref] = useState<number>(() => readStorage('pulseta:drawerWidth', 380));
+  const [drawerTextSizePref, setDrawerTextSizePref] = useState<DrawerTextSize>(() =>
+    readStorage('pulseta:drawerTextSize', 'comfortable'),
+  );
   const [focusTime, setFocusTime] = useState<number | null>(null);
   const [focusSeq, setFocusSeq] = useState<number>(0);
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
   const [timeSelection, setTimeSelection] = useState<TimeRangeSelection | null>(null);
 
-  const [compareSymbol, setCompareSymbol] = useState<string | null>(null);
+  const [compareSymbol, setCompareSymbol] = useState<string | null>(
+    () => initialSharedRef.current?.compareSymbol ?? null,
+  );
   const [comparePayload, setComparePayload] = useState<ChartPayload | null>(null);
-  const [compareNormalized, setCompareNormalized] = useState<boolean>(() =>
-    readStorage('pulseta:compareNormalized', true),
+  const [compareNormalized, setCompareNormalized] = useState<boolean>(
+    () => initialSharedRef.current?.compareNormalized ?? readStorage('pulseta:compareNormalized', true),
   );
 
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
   const [magnet, setMagnet] = useState(false);
-  const [drawingsBySymbol, setDrawingsBySymbol] = useState<Record<string, DrawingObject[]>>(() =>
-    readStorage('pulseta:drawings', {}),
-  );
+  const [drawingsBySymbol, setDrawingsBySymbol] = useState<Record<string, DrawingObject[]>>(() => {
+    const base = readStorage<Record<string, DrawingObject[]>>('pulseta:drawings', {});
+    const shared = initialSharedRef.current;
+    if (shared?.drawings?.length) {
+      return { ...base, [shared.symbol]: shared.drawings };
+    }
+    return base;
+  });
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [selectedDrawingAnchor, setSelectedDrawingAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [lastClearedDrawings, setLastClearedDrawings] = useState<{ symbol: string; items: DrawingObject[] } | null>(null);
 
   const [watchlist, setWatchlist] = useState<string[]>(() => readStorage('pulseta:watchlist', DEFAULT_WATCHLIST));
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readStorage('pulseta:recentSearches', []));
+  const [savedLayouts, setSavedLayouts] = useState<SavedLayout[]>(() => readStorage('pulseta:savedLayouts', []));
+  const [alertsBySymbol, setAlertsBySymbol] = useState<Record<string, PriceAlert[]>>(() =>
+    readStorage('pulseta:alerts', {}),
+  );
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertsAnchorRect, setAlertsAnchorRect] = useState<DOMRect | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() =>
+    readStorage('pulseta:notificationsEnabled', false),
+  );
+  const [toast, setToast] = useState<{ id: number; kind: 'info' | 'alert' | 'undo'; text: string; subText?: string } | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Per-user authentication & workspace persistence (guest mode stays 100% functional)
+  const [authAvailable, setAuthAvailable] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const hydratingWorkspaceRef = useRef(false);
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+
   const [watchlistQuotes, setWatchlistQuotes] = useState<MiniQuote[]>([]);
   const [resetSignal, setResetSignal] = useState(0);
 
@@ -432,40 +519,301 @@ export function App() {
       root.classList.remove('light');
       root.classList.add('dark');
     }
-    writeStorage('pulseta:theme', theme);
+    if (!authUserRef.current) writeStorage('pulseta:theme', theme);
   }, [theme]);
 
   useEffect(() => {
-    writeStorage('pulseta:indicators', indicators);
+    if (!authUserRef.current) writeStorage('pulseta:indicators', indicators);
   }, [indicators]);
 
   useEffect(() => {
-    writeStorage('pulseta:indicatorsHidden', indicatorsHidden);
+    if (!authUserRef.current) writeStorage('pulseta:indicatorsHidden', indicatorsHidden);
   }, [indicatorsHidden]);
 
   useEffect(() => {
-    writeStorage('pulseta:watchlist', watchlist);
+    if (!authUserRef.current) writeStorage('pulseta:watchlist', watchlist);
   }, [watchlist]);
 
   useEffect(() => {
-    writeStorage('pulseta:drawings', drawingsBySymbol);
+    if (!authUserRef.current) writeStorage('pulseta:recentSearches', recentSearches);
+  }, [recentSearches]);
+
+  useEffect(() => {
+    if (!authUserRef.current) writeStorage('pulseta:savedLayouts', savedLayouts);
+  }, [savedLayouts]);
+
+  useEffect(() => {
+    if (!authUserRef.current) writeStorage('pulseta:alerts', alertsBySymbol);
+  }, [alertsBySymbol]);
+
+  useEffect(() => {
+    writeStorage('pulseta:notificationsEnabled', notificationsEnabled);
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    if (!authUserRef.current) writeStorage('pulseta:drawings', drawingsBySymbol);
   }, [drawingsBySymbol]);
 
   useEffect(() => {
-    writeStorage('pulseta:drawerOpen', desktopDrawerOpen);
+    if (!authUserRef.current) writeStorage('pulseta:drawerOpen', desktopDrawerOpen);
   }, [desktopDrawerOpen]);
 
   useEffect(() => {
-    writeStorage('pulseta:priceScale', priceScaleMode);
+    if (!authUserRef.current) writeStorage('pulseta:drawerWidth', drawerWidthPref);
+  }, [drawerWidthPref]);
+
+  useEffect(() => {
+    if (!authUserRef.current) writeStorage('pulseta:drawerTextSize', drawerTextSizePref);
+  }, [drawerTextSizePref]);
+
+  useEffect(() => {
+    if (!authUserRef.current) writeStorage('pulseta:priceScale', priceScaleMode);
   }, [priceScaleMode]);
 
   useEffect(() => {
-    writeStorage('pulseta:showEvents', showEvents);
+    if (!authUserRef.current) writeStorage('pulseta:showEvents', showEvents);
   }, [showEvents]);
 
   useEffect(() => {
-    writeStorage('pulseta:compareNormalized', compareNormalized);
+    if (!authUserRef.current) writeStorage('pulseta:compareNormalized', compareNormalized);
   }, [compareNormalized]);
+
+  const showToast = useCallback(
+    (kind: 'info' | 'alert' | 'undo', text: string, subText?: string, durationMs = 4200) => {
+      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+      setToast({ id: Date.now(), kind, text, subText });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, durationMs);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (initialSharedRef.current) {
+      showToast('info', 'Loaded shared chart setup', `${initialSharedRef.current.symbol} · ${initialSharedRef.current.range.toUpperCase()}`);
+    }
+    return () => {
+      if (shareTimerRef.current != null) window.clearTimeout(shareTimerRef.current);
+      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, [showToast]);
+
+  const buildWorkspaceSnapshot = useCallback((): WorkspaceSnapshot => {
+    return {
+      version: 1,
+      symbol,
+      range,
+      interval,
+      chartType,
+      priceScaleMode,
+      theme,
+      indicators,
+      indicatorsHidden,
+      watchlist,
+      recentSearches,
+      drawingsBySymbol,
+      showEvents,
+      compareSymbol,
+      compareNormalized,
+      drawerOpen: desktopDrawerOpen,
+      drawerWidth: drawerWidthPref,
+      drawerTextSize: drawerTextSizePref,
+      savedLayouts,
+      alertsBySymbol,
+    };
+  }, [
+    symbol,
+    range,
+    interval,
+    chartType,
+    priceScaleMode,
+    theme,
+    indicators,
+    indicatorsHidden,
+    watchlist,
+    recentSearches,
+    drawingsBySymbol,
+    showEvents,
+    compareSymbol,
+    compareNormalized,
+    desktopDrawerOpen,
+    drawerWidthPref,
+    drawerTextSizePref,
+    savedLayouts,
+    alertsBySymbol,
+  ]);
+
+  const applyWorkspaceSnapshot = useCallback((ws: WorkspaceSnapshot | null, respectUrlView = false) => {
+    if (!ws || typeof ws !== 'object') return;
+    hydratingWorkspaceRef.current = true;
+    try {
+      if (!respectUrlView) {
+        if (ws.symbol && /^[A-Z0-9^.=_-]{1,20}$/.test(ws.symbol)) setSymbol(ws.symbol);
+        if (ws.range) setRange(ws.range);
+        if (ws.interval) setIntervalState(ws.interval);
+        if (ws.chartType) setChartType(ws.chartType);
+        if (ws.priceScaleMode === 'linear' || ws.priceScaleMode === 'log') setPriceScaleMode(ws.priceScaleMode);
+        if (Array.isArray(ws.indicators)) setIndicators(ws.indicators);
+        if (typeof ws.showEvents === 'boolean') setShowEvents(ws.showEvents);
+        if (ws.compareSymbol !== undefined) setCompareSymbol(ws.compareSymbol);
+        if (typeof ws.compareNormalized === 'boolean') setCompareNormalized(ws.compareNormalized);
+      }
+      if (ws.theme === 'dark' || ws.theme === 'light') setTheme(ws.theme);
+      if (typeof ws.indicatorsHidden === 'boolean') setIndicatorsHidden(ws.indicatorsHidden);
+      if (Array.isArray(ws.watchlist)) setWatchlist(ws.watchlist);
+      if (Array.isArray(ws.recentSearches)) setRecentSearches(ws.recentSearches);
+      if (ws.drawingsBySymbol && typeof ws.drawingsBySymbol === 'object') {
+        setDrawingsBySymbol(ws.drawingsBySymbol);
+      }
+      if (typeof ws.drawerOpen === 'boolean') setDesktopDrawerOpen(ws.drawerOpen);
+      if (typeof ws.drawerWidth === 'number' && Number.isFinite(ws.drawerWidth)) {
+        setDrawerWidthPref(ws.drawerWidth);
+      }
+      if (
+        ws.drawerTextSize === 'compact' ||
+        ws.drawerTextSize === 'comfortable' ||
+        ws.drawerTextSize === 'large'
+      ) {
+        setDrawerTextSizePref(ws.drawerTextSize);
+      }
+      if (Array.isArray(ws.savedLayouts)) setSavedLayouts(ws.savedLayouts);
+      if (ws.alertsBySymbol && typeof ws.alertsBySymbol === 'object') {
+        setAlertsBySymbol(ws.alertsBySymbol);
+      }
+    } finally {
+      window.setTimeout(() => {
+        hydratingWorkspaceRef.current = false;
+      }, 250);
+    }
+  }, []);
+
+  // Check server auth availability & restore signed-in workspace on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetchAuthMe().then(async (me) => {
+      if (cancelled) return;
+      setAuthAvailable(me.authAvailable);
+      if (me.user) {
+        setAuthUser(me.user);
+        try {
+          const { workspace } = await fetchWorkspace();
+          if (!cancelled && workspace) {
+            const respectUrl = Boolean(initialSharedRef.current) || hadUrlSymbolRef.current;
+            applyWorkspaceSnapshot(workspace, respectUrl);
+            setSyncStatus('saved');
+          }
+        } catch {
+          if (!cancelled) setSyncStatus('error');
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyWorkspaceSnapshot]);
+
+  // Debounced save to /api/workspace when signed in
+  const latestSnapshotRef = useRef<WorkspaceSnapshot>(buildWorkspaceSnapshot());
+  latestSnapshotRef.current = buildWorkspaceSnapshot();
+  useEffect(() => {
+    if (!authUser || hydratingWorkspaceRef.current) return;
+    setSyncStatus('saving');
+    const timer = window.setTimeout(async () => {
+      try {
+        await saveWorkspace(latestSnapshotRef.current);
+        setSyncStatus('saved');
+      } catch {
+        setSyncStatus('error');
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser,
+    symbol,
+    range,
+    interval,
+    chartType,
+    priceScaleMode,
+    theme,
+    indicators,
+    indicatorsHidden,
+    watchlist,
+    recentSearches,
+    drawingsBySymbol,
+    showEvents,
+    compareSymbol,
+    compareNormalized,
+    desktopDrawerOpen,
+    drawerWidthPref,
+    drawerTextSizePref,
+    savedLayouts,
+    alertsBySymbol,
+  ]);
+
+  const handleSaveWorkspaceNow = useCallback(async () => {
+    if (!authUserRef.current) return;
+    setSyncStatus('saving');
+    try {
+      await saveWorkspace(latestSnapshotRef.current);
+      setSyncStatus('saved');
+      showToast('info', 'Workspace saved');
+    } catch (err) {
+      setSyncStatus('error');
+      showToast('alert', 'Failed to save workspace', err instanceof Error ? err.message : undefined);
+    }
+  }, [showToast]);
+
+  const handleLogin = useCallback(
+    async (username: string, password: string) => {
+      const resp = await loginAccount({ username, password });
+      setAuthUser(resp.user);
+      if (resp.workspace) {
+        applyWorkspaceSnapshot(resp.workspace, false);
+      }
+      setSyncStatus('saved');
+      showToast('info', `Signed in as ${resp.user.displayName}`);
+    },
+    [applyWorkspaceSnapshot, showToast],
+  );
+
+  const handleRegister = useCallback(
+    async (params: { username: string; displayName: string; password: string }) => {
+      const resp = await registerAccount({
+        ...params,
+        initialWorkspace: latestSnapshotRef.current,
+      });
+      setAuthUser(resp.user);
+      setSyncStatus('saved');
+      showToast('info', `Account created · ${resp.user.displayName}`, 'Current setup synced');
+    },
+    [showToast],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await logoutAccount();
+    hydratingWorkspaceRef.current = true;
+    setAuthUser(null);
+    setSyncStatus('idle');
+    setTheme(readStorage('pulseta:theme', 'dark'));
+    setIndicators(readStorage('pulseta:indicators', DEFAULT_INDICATORS));
+    setIndicatorsHidden(readStorage('pulseta:indicatorsHidden', false));
+    setWatchlist(readStorage('pulseta:watchlist', DEFAULT_WATCHLIST));
+    setRecentSearches(readStorage('pulseta:recentSearches', []));
+    setDrawingsBySymbol(readStorage('pulseta:drawings', {}));
+    setSavedLayouts(readStorage('pulseta:savedLayouts', []));
+    setAlertsBySymbol(readStorage('pulseta:alerts', {}));
+    setDesktopDrawerOpen(readStorage('pulseta:drawerOpen', true));
+    setDrawerWidthPref(readStorage('pulseta:drawerWidth', 380));
+    setDrawerTextSizePref(readStorage('pulseta:drawerTextSize', 'comfortable'));
+    setPriceScaleMode(readStorage('pulseta:priceScale', 'linear'));
+    setShowEvents(readStorage('pulseta:showEvents', true));
+    setCompareNormalized(readStorage('pulseta:compareNormalized', true));
+    window.setTimeout(() => {
+      hydratingWorkspaceRef.current = false;
+    }, 250);
+    showToast('info', 'Signed out · Guest mode restored');
+  }, [showToast]);
 
   const registerChart = useCallback(
     (
@@ -910,6 +1258,11 @@ export function App() {
     () => (weeklyBars.length >= 20 ? computeTechnicalSummary(weeklyBars) : null),
     [weeklyBars],
   );
+  const monthlyBars = useMemo(() => resampleBarsToMonthly(consensusBars), [consensusBars]);
+  const monthlySummary = useMemo(
+    () => (monthlyBars.length >= 20 ? computeTechnicalSummary(monthlyBars) : null),
+    [monthlyBars],
+  );
   const summary = summaryTf === 'weekly' && weeklySummary ? weeklySummary : dailySummary;
   const mtfMatrix = useMemo(
     () => [
@@ -917,10 +1270,61 @@ export function App() {
       { tf: '1h' as const, summary: mtfIntraday.s1h },
       { tf: '1D' as const, summary: dailySummary },
       { tf: '1W' as const, summary: weeklySummary },
+      { tf: '1M' as const, summary: monthlySummary },
     ],
-    [mtfIntraday.s15m, mtfIntraday.s1h, dailySummary, weeklySummary],
+    [mtfIntraday.s15m, mtfIntraday.s1h, dailySummary, weeklySummary, monthlySummary],
   );
   const srLevels = useMemo(() => detectSupportResistance(timeframeBars, 6, { balanced: true }), [timeframeBars]);
+  const divergences = useMemo(() => detectDivergences(bars), [bars]);
+  const squeezeReadiness = useMemo(() => computeSqueezeReadiness(bars, srLevels), [bars, srLevels]);
+  const confluenceZones = useMemo(() => {
+    const curPrice = quote?.price ?? bars[bars.length - 1]?.close ?? 0;
+    const stdPiv = timeframeBars.length >= 2 ? computePivotLevels(timeframeBars, 'standard') : null;
+    const vp = timeframeBars.length ? computeVolumeProfile(timeframeBars, 28) : null;
+    return detectConfluenceZones({
+      currentPrice: curPrice,
+      srLevels,
+      pivots: stdPiv,
+      volumeProfile: vp,
+      bars,
+      analystAvgTarget: fundamentals?.analyst?.targetMean ?? null,
+    });
+  }, [quote?.price, bars, timeframeBars, srLevels, fundamentals?.analyst?.targetMean]);
+
+  // Live evaluation of client-side price & RSI(14) alerts
+  const currentRsi14 = useMemo(() => {
+    const src = consensusBars.length >= 20 ? consensusBars : bars;
+    if (src.length < 16) return null;
+    const rsiArr = computeRsi(src.map((b) => b.close), 14);
+    for (let i = rsiArr.length - 1; i >= 0; i--) {
+      if (rsiArr[i] != null && Number.isFinite(rsiArr[i])) return rsiArr[i]!;
+    }
+    return null;
+  }, [consensusBars, bars]);
+
+  useEffect(() => {
+    const list = alertsBySymbol[symbol];
+    if (!list || !list.length) return;
+    const curPrice = quote?.symbol === symbol ? quote.price : null;
+    const { triggered, updated } = evaluateAlertsForSymbol(list, curPrice, currentRsi14);
+    if (!triggered.length) return;
+    setAlertsBySymbol((prev) => ({ ...prev, [symbol]: updated }));
+    const first = triggered[0];
+    const lbl = formatAlertLabel(first, quote?.priceHint ?? 2);
+    showToast('alert', `Alert Hit: ${symbol}`, first.note ? `${lbl} · ${first.note}` : lbl, 7000);
+    if (
+      notificationsEnabled &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(`PulseTA Alert: ${symbol}`, { body: first.note ? `${lbl} · ${first.note}` : lbl });
+      } catch {
+        // ignore notification errors
+      }
+    }
+  }, [symbol, quote?.symbol, quote?.price, quote?.priceHint, currentRsi14, alertsBySymbol, notificationsEnabled, showToast]);
 
   const plottedPriceLines = useMemo<PlottedPriceLine[]>(() => {
     const out: PlottedPriceLine[] = [];
@@ -961,16 +1365,28 @@ export function App() {
         out.push({ key: 'pt_lo', price: an.targetLow, color: 'rgba(245,158,11,0.75)', style: 'dashed', title: 'PT Low' });
       }
     }
+    const symAlerts = alertsBySymbol[symbol] || [];
+    for (const a of symAlerts) {
+      if (!a.active || (a.kind !== 'price-above' && a.kind !== 'price-below')) continue;
+      out.push({
+        key: `alert_${a.id}`,
+        price: a.threshold,
+        color: 'rgba(245,158,11,0.9)',
+        style: 'dashed',
+        title: `Alert ${a.kind === 'price-above' ? '≥' : '≤'}`,
+      });
+    }
     return out;
-  }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart, srLevels, timeframeBars, fundamentals?.analyst]);
+  }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart, srLevels, timeframeBars, fundamentals?.analyst, alertsBySymbol, symbol]);
 
   const activePlotBadges = useMemo(() => {
     const out: { key: string; label: string; onClear: () => void }[] = [];
     if (plotSrOnChart) out.push({ key: 'sr', label: 'S/R', onClear: () => setPlotSrOnChart(false) });
+    if (plotDivergencesOnChart) out.push({ key: 'div', label: 'Divs', onClear: () => setPlotDivergencesOnChart(false) });
     if (plotPivotsOnChart) out.push({ key: 'piv', label: `Pivots (${plotPivotsOnChart})`, onClear: () => setPlotPivotsOnChart(null) });
     if (plotAnalystTargetsOnChart) out.push({ key: 'pt', label: 'PT Bands', onClear: () => setPlotAnalystTargetsOnChart(false) });
     return out;
-  }, [plotSrOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart]);
+  }, [plotSrOnChart, plotDivergencesOnChart, plotPivotsOnChart, plotAnalystTargetsOnChart]);
 
   const baseStats = useMemo(
     () =>
@@ -1103,11 +1519,30 @@ export function App() {
   };
 
   const currentDrawings = drawingsBySymbol[symbol] || [];
+  const selectedDrawing = selectedDrawingId
+    ? currentDrawings.find((d) => d.id === selectedDrawingId) || null
+    : null;
   const handleAddDrawing = (d: DrawingObject) => {
     setDrawingsBySymbol((prev) => ({
       ...prev,
       [symbol]: [...(prev[symbol] || []), d],
     }));
+  };
+  const handleUpdateDrawing = (updated: DrawingObject) => {
+    setDrawingsBySymbol((prev) => ({
+      ...prev,
+      [symbol]: (prev[symbol] || []).map((d) => (d.id === updated.id ? updated : d)),
+    }));
+  };
+  const handleDeleteDrawing = (id: string) => {
+    setDrawingsBySymbol((prev) => ({
+      ...prev,
+      [symbol]: (prev[symbol] || []).filter((d) => d.id !== id),
+    }));
+    if (selectedDrawingId === id) {
+      setSelectedDrawingId(null);
+      setSelectedDrawingAnchor(null);
+    }
   };
   const handleUndoDrawing = () => {
     setDrawingsBySymbol((prev) => {
@@ -1116,8 +1551,147 @@ export function App() {
     });
   };
   const handleClearDrawings = () => {
+    const items = drawingsBySymbol[symbol] || [];
+    if (!items.length) return;
+    setLastClearedDrawings({ symbol, items });
+    setSelectedDrawingId(null);
+    setSelectedDrawingAnchor(null);
     setDrawingsBySymbol((prev) => ({ ...prev, [symbol]: [] }));
+    showToast('undo', `Cleared ${items.length} drawing${items.length === 1 ? '' : 's'}`, undefined, 6000);
   };
+  const handleUndoClearDrawings = () => {
+    if (!lastClearedDrawings) return;
+    setDrawingsBySymbol((prev) => ({
+      ...prev,
+      [lastClearedDrawings.symbol]: [...lastClearedDrawings.items, ...(prev[lastClearedDrawings.symbol] || [])],
+    }));
+    setLastClearedDrawings(null);
+    setToast(null);
+  };
+
+  const handleShareWorkspace = async () => {
+    const hash = encodeWorkspaceShareHash({
+      symbol,
+      range,
+      interval,
+      chartType,
+      priceScaleMode,
+      compareSymbol,
+      compareNormalized,
+      showEvents,
+      indicators,
+      drawings: currentDrawings,
+    });
+    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      showToast('info', 'Shareable link copied to clipboard');
+    } catch {
+      window.location.hash = hash;
+      setShareCopied(true);
+      showToast('info', 'Updated URL hash — copy from address bar');
+    }
+    if (shareTimerRef.current != null) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 2000);
+  };
+
+  const handleSaveLayout = (name: string) => {
+    const layout: SavedLayout = {
+      id: `lay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      createdAt: Date.now(),
+      chartType,
+      priceScaleMode,
+      indicators: indicators.map((a) => ({ ...a, params: { ...a.params } })),
+      showEvents,
+    };
+    setSavedLayouts((prev) => [layout, ...prev].slice(0, 20));
+    showToast('info', `Saved layout "${name}"`);
+  };
+
+  const handleApplyLayout = (layout: SavedLayout) => {
+    setIndicatorsHidden(false);
+    setChartType(layout.chartType);
+    setPriceScaleMode(layout.priceScaleMode);
+    setShowEvents(layout.showEvents);
+    setIndicators(
+      layout.indicators.map((a, idx) => ({
+        ...a,
+        uid: `${a.id}_l_${Date.now()}_${idx}`,
+        params: { ...a.params },
+      })),
+    );
+    setIndicatorsOpen(false);
+    showToast('info', `Applied layout "${layout.name}"`);
+  };
+
+  const handleDeleteLayout = (id: string) => {
+    setSavedLayouts((prev) => prev.filter((l) => l.id !== id));
+  };
+
+  const handleAddAlert = (alert: Omit<PriceAlert, 'id' | 'active' | 'triggeredAt' | 'createdAt'>) => {
+    const entry: PriceAlert = {
+      ...alert,
+      id: `al_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      active: true,
+      triggeredAt: null,
+      createdAt: Date.now(),
+    };
+    setAlertsBySymbol((prev) => ({
+      ...prev,
+      [alert.symbol]: [entry, ...(prev[alert.symbol] || [])],
+    }));
+  };
+
+  const handleRearmAlert = (sym: string, id: string) => {
+    setAlertsBySymbol((prev) => ({
+      ...prev,
+      [sym]: (prev[sym] || []).map((a) =>
+        a.id === id ? { ...a, active: true, triggeredAt: null } : a,
+      ),
+    }));
+  };
+
+  const handleDeleteAlert = (sym: string, id: string) => {
+    setAlertsBySymbol((prev) => ({
+      ...prev,
+      [sym]: (prev[sym] || []).filter((a) => a.id !== id),
+    }));
+  };
+
+  const handleToggleNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (notificationsEnabled) {
+      setNotificationsEnabled(false);
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setNotificationsEnabled(true);
+      return;
+    }
+    if (Notification.permission !== 'denied') {
+      const res = await Notification.requestPermission();
+      setNotificationsEnabled(res === 'granted');
+    }
+  };
+
+  const totalActiveAlerts = useMemo(
+    () =>
+      Object.values(alertsBySymbol).reduce(
+        (acc, list) => acc + list.filter((a) => a.active && !a.triggeredAt).length,
+        0,
+      ),
+    [alertsBySymbol],
+  );
+  const totalTriggeredAlerts = useMemo(
+    () =>
+      Object.values(alertsBySymbol).reduce(
+        (acc, list) => acc + list.filter((a) => Boolean(a.triggeredAt)).length,
+        0,
+      ),
+    [alertsBySymbol],
+  );
 
   const toggleWatch = () => {
     setWatchlist((prev) => (prev.includes(symbol) ? prev.filter((s) => s !== symbol) : [symbol, ...prev]));
@@ -1187,6 +1761,21 @@ export function App() {
         sourceLabel={sourceLabel}
         isSampleSource={isSampleSource}
         loadingHistory={loadingHistory}
+        recentSearches={recentSearches}
+        onRecentSearchesChange={setRecentSearches}
+        alertCount={totalActiveAlerts}
+        triggeredAlertCount={totalTriggeredAlerts}
+        onToggleAlerts={(rect) => {
+          setAlertsAnchorRect(rect);
+          setAlertsOpen((v) => !v);
+        }}
+        authAvailable={authAvailable}
+        authUser={authUser}
+        syncStatus={syncStatus}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onLogout={handleLogout}
+        onSaveWorkspaceNow={handleSaveWorkspaceNow}
+        onChangePassword={changeAccountPassword}
         onSelectSymbol={(s) => setSymbol(s)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onToggleDrawer={handleToggleDrawer}
@@ -1238,6 +1827,8 @@ export function App() {
         }}
         onSetCompare={(s) => setCompareSymbol(s)}
         onToggleCompareNormalized={() => setCompareNormalized((v) => !v)}
+        onShareWorkspace={handleShareWorkspace}
+        shareCopied={shareCopied}
         onExportCsv={() => bars.length && exportBarsToCsv(symbol, range, interval, bars)}
         onResetView={() => setResetSignal((n) => n + 1)}
       />
@@ -1356,6 +1947,12 @@ export function App() {
                 timeSelection={timeSelection}
                 magnet={magnet}
                 drawings={currentDrawings}
+                selectedDrawingId={selectedDrawingId}
+                onSelectDrawing={(id, anchor) => {
+                  setSelectedDrawingId(id);
+                  setSelectedDrawingAnchor(anchor);
+                }}
+                plottedDivergences={plotDivergencesOnChart ? divergences : undefined}
                 isMobile={isMobile}
                 isCompact={isCompact}
                 isDesktop={isDesktop}
@@ -1472,6 +2069,11 @@ export function App() {
             activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
+            divergences={divergences}
+            squeezeReadiness={squeezeReadiness}
+            confluenceZones={confluenceZones}
+            plotDivergencesOnChart={plotDivergencesOnChart}
+            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -1503,6 +2105,10 @@ export function App() {
             open={desktopDrawerOpen}
             mode="docked"
             isTouch={isTouch}
+            drawerWidthOverride={drawerWidthPref}
+            onDrawerWidthChange={setDrawerWidthPref}
+            textSizeOverride={drawerTextSizePref}
+            onTextSizeChange={setDrawerTextSizePref}
             activeTab={drawerTab}
             onTabChange={setDrawerTab}
             companySubTab={companySubTab}
@@ -1519,6 +2125,11 @@ export function App() {
             activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
+            divergences={divergences}
+            squeezeReadiness={squeezeReadiness}
+            confluenceZones={confluenceZones}
+            plotDivergencesOnChart={plotDivergencesOnChart}
+            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -1550,6 +2161,8 @@ export function App() {
             open={tabletDrawerOpen}
             mode="overlay"
             isTouch={isTouch}
+            textSizeOverride={drawerTextSizePref}
+            onTextSizeChange={setDrawerTextSizePref}
             activeTab={drawerTab}
             onTabChange={setDrawerTab}
             companySubTab={companySubTab}
@@ -1566,6 +2179,11 @@ export function App() {
             activeTimeframeLabel={activeTimeframeLabel}
             patterns={patterns}
             srLevels={srLevels}
+            divergences={divergences}
+            squeezeReadiness={squeezeReadiness}
+            confluenceZones={confluenceZones}
+            plotDivergencesOnChart={plotDivergencesOnChart}
+            onTogglePlotDivergences={() => setPlotDivergencesOnChart((v) => !v)}
             stats={stats}
             benchmarksLoading={benchmarks.loading}
             onLoadBenchmarks={!isSampleSource ? () => loadBenchmarks(range, interval) : undefined}
@@ -1660,11 +2278,15 @@ export function App() {
       <IndicatorsModal
         open={indicatorsOpen}
         active={indicators}
+        savedLayouts={savedLayouts}
         onClose={() => setIndicatorsOpen(false)}
         onAdd={handleAddIndicator}
         onRemove={handleRemoveIndicator}
         onConfigure={(uid) => setEditingUid(uid)}
         onApplyPreset={handleApplyPreset}
+        onSaveLayout={handleSaveLayout}
+        onApplyLayout={handleApplyLayout}
+        onDeleteLayout={handleDeleteLayout}
       />
 
       <IndicatorSettingsModal
@@ -1682,6 +2304,80 @@ export function App() {
         initialAnalystsViewMode={financialsModalAnalystsViewMode}
         onClose={() => setFinancialsModalOpen(false)}
       />
+
+      <DrawingPropertiesPopover
+        drawing={selectedDrawing}
+        anchorPos={selectedDrawingAnchor}
+        isMobile={isMobile}
+        intraday={payload?.isIntraday ?? false}
+        priceHint={quote?.priceHint ?? 2}
+        onUpdate={handleUpdateDrawing}
+        onDelete={handleDeleteDrawing}
+        onClose={() => {
+          setSelectedDrawingId(null);
+          setSelectedDrawingAnchor(null);
+        }}
+      />
+
+      <AlertsPopover
+        open={alertsOpen}
+        anchorRect={alertsAnchorRect}
+        isMobile={isMobile}
+        symbol={symbol}
+        currentPrice={quote?.symbol === symbol ? quote.price : null}
+        currentRsi14={currentRsi14}
+        priceHint={quote?.priceHint ?? 2}
+        alertsBySymbol={alertsBySymbol}
+        notificationsEnabled={notificationsEnabled}
+        onToggleNotifications={handleToggleNotifications}
+        onAddAlert={handleAddAlert}
+        onRearmAlert={handleRearmAlert}
+        onDeleteAlert={handleDeleteAlert}
+        onSelectSymbol={(s) => setSymbol(s)}
+        onClose={() => setAlertsOpen(false)}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-16 md:bottom-8 left-1/2 -translate-x-1/2 z-[145] flex items-center gap-2.5 px-3.5 py-2 rounded-xl border shadow-2xl backdrop-blur-md text-xs max-w-[92vw] ${
+            toast.kind === 'alert'
+              ? 'bg-warn/15 border-warn/50 text-fg'
+              : 'bg-surface/95 border-border-strong text-fg'
+          }`}
+        >
+          {toast.kind === 'alert' && <Bell className="w-3.5 h-3.5 text-warn shrink-0" />}
+          <div className="min-w-0">
+            <span className="font-semibold">{toast.text}</span>
+            {toast.subText && <span className="ml-1.5 text-fg-muted font-mono text-[11px]">{toast.subText}</span>}
+          </div>
+          {toast.kind === 'undo' && lastClearedDrawings && (
+            <button
+              type="button"
+              onClick={handleUndoClearDrawings}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent text-white text-[11px] font-semibold shrink-0 hover:bg-accent/90"
+            >
+              <Undo2 className="w-3 h-3" />
+              Undo
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="p-0.5 text-fg-subtle hover:text-fg shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

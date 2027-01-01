@@ -27,6 +27,7 @@ import type {
   Bar,
   ChartType,
   ComputedIndicator,
+  DivergenceSignal,
   DrawingObject,
   DrawingTool,
   EarningsEvent,
@@ -108,6 +109,9 @@ interface MainChartProps {
   timeSelection: TimeRangeSelection | null;
   magnet: boolean;
   drawings: DrawingObject[];
+  selectedDrawingId?: string | null;
+  onSelectDrawing?: (id: string | null, anchor: { x: number; y: number } | null) => void;
+  plottedDivergences?: DivergenceSignal[];
   isMobile?: boolean;
   isCompact?: boolean;
   isDesktop?: boolean;
@@ -176,6 +180,9 @@ export function MainChart({
   timeSelection,
   magnet,
   drawings,
+  selectedDrawingId = null,
+  onSelectDrawing,
+  plottedDivergences,
   isMobile = false,
   isCompact = false,
   isDesktop = true,
@@ -1418,6 +1425,9 @@ export function MainChart({
         timeSelection={timeSelection}
         magnet={magnet}
         drawings={drawings}
+        selectedDrawingId={selectedDrawingId}
+        onSelectDrawing={onSelectDrawing}
+        plottedDivergences={plottedDivergences}
         volumeProfile={volumeProfile}
         clouds={clouds}
         priceScaleMode={priceScaleMode}

@@ -7,6 +7,7 @@ import {
   exportStatementToCsv,
   formatCompactMoney,
   formatPercent,
+  formatPrice,
 } from '../utils/format';
 import { AnalystsView } from './AnalystsView';
 import {
@@ -343,6 +344,113 @@ export function FinancialsModal({
               ) : (
                 <div className="text-xs text-fg-subtle text-center py-8">
                   No {periodType} data reported for this statement.
+                </div>
+              )}
+
+              {tab === 'income' && Array.isArray(fundamentals.forwardEstimates) && fundamentals.forwardEstimates.length > 0 && (
+                <div className="rounded-xl border border-border overflow-x-auto bg-surface">
+                  <div className="px-3 py-2 border-b border-border bg-surface-2/60 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">
+                      Forward Consensus Estimates (EPS &amp; Revenue)
+                    </span>
+                    <span className="text-[10px] font-mono text-fg-subtle">
+                      Yahoo earningsTrend
+                    </span>
+                  </div>
+                  <table className="w-full text-xs border-collapse font-mono tabular-nums">
+                    <thead>
+                      <tr className="bg-surface-2/40 border-b border-border text-[10px] text-fg-subtle">
+                        <th className="text-left font-sans font-semibold px-3 py-2">Period</th>
+                        <th className="text-right font-semibold px-3 py-2">EPS Avg (Low–High)</th>
+                        <th className="text-right font-semibold px-3 py-2">EPS Growth</th>
+                        <th className="text-right font-semibold px-3 py-2">Rev Avg</th>
+                        <th className="text-right font-semibold px-3 py-2">Rev Growth</th>
+                        <th className="text-right font-semibold px-3 py-2">30d / 90d Δ</th>
+                        <th className="text-right font-semibold px-3 py-2">30d Revs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fundamentals.forwardEstimates.map((fe) => {
+                        const d30 =
+                          fe.epsTrendCurrent != null && fe.epsTrend30d != null
+                            ? fe.epsTrendCurrent - fe.epsTrend30d
+                            : null;
+                        const d90 =
+                          fe.epsTrendCurrent != null && fe.epsTrend90d != null
+                            ? fe.epsTrendCurrent - fe.epsTrend90d
+                            : null;
+                        const epsG = fe.growth != null ? fe.growth * 100 : null;
+                        const revG = fe.revGrowth != null ? fe.revGrowth * 100 : null;
+                        return (
+                          <tr key={fe.period} className="border-b border-border/50 last:border-b-0">
+                            <td className="font-sans px-3 py-2 whitespace-nowrap">
+                              <span className="font-semibold text-fg">{fe.periodLabel}</span>
+                              {fe.endDate && (
+                                <span className="ml-1.5 text-[10px] font-mono text-fg-subtle">
+                                  {fe.endDate}
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-right px-3 py-2 whitespace-nowrap text-fg">
+                              {fe.epsAvg != null ? formatPrice(fe.epsAvg, 2) : '—'}
+                              {fe.epsLow != null && fe.epsHigh != null && (
+                                <span className="ml-1 text-[10px] text-fg-subtle">
+                                  ({formatPrice(fe.epsLow, 2)}–{formatPrice(fe.epsHigh, 2)})
+                                </span>
+                              )}
+                            </td>
+                            <td
+                              className={`text-right px-3 py-2 whitespace-nowrap font-semibold ${
+                                epsG == null ? 'text-fg-subtle' : epsG >= 0 ? 'text-bull' : 'text-bear'
+                              }`}
+                            >
+                              {epsG != null ? formatPercent(epsG, 1) : '—'}
+                            </td>
+                            <td className="text-right px-3 py-2 whitespace-nowrap text-fg">
+                              {formatCompactMoney(fe.revAvg, statements.currency, 2)}
+                            </td>
+                            <td
+                              className={`text-right px-3 py-2 whitespace-nowrap font-semibold ${
+                                revG == null ? 'text-fg-subtle' : revG >= 0 ? 'text-bull' : 'text-bear'
+                              }`}
+                            >
+                              {revG != null ? formatPercent(revG, 1) : '—'}
+                            </td>
+                            <td className="text-right px-3 py-2 whitespace-nowrap text-[11px]">
+                              <span
+                                className={
+                                  d30 == null || Math.abs(d30) < 0.005
+                                    ? 'text-fg-subtle'
+                                    : d30 > 0
+                                      ? 'text-bull'
+                                      : 'text-bear'
+                                }
+                              >
+                                {d30 != null ? `${d30 >= 0 ? '+' : ''}${d30.toFixed(2)}` : '—'}
+                              </span>
+                              <span className="text-fg-subtle mx-1">/</span>
+                              <span
+                                className={
+                                  d90 == null || Math.abs(d90) < 0.005
+                                    ? 'text-fg-subtle'
+                                    : d90 > 0
+                                      ? 'text-bull'
+                                      : 'text-bear'
+                                }
+                              >
+                                {d90 != null ? `${d90 >= 0 ? '+' : ''}${d90.toFixed(2)}` : '—'}
+                              </span>
+                            </td>
+                            <td className="text-right px-3 py-2 whitespace-nowrap text-[11px]">
+                              <span className="text-bull">{fe.epsRevisionsUp30d ?? 0}↑</span>
+                              <span className="text-fg-subtle mx-1">/</span>
+                              <span className="text-bear">{fe.epsRevisionsDown30d ?? 0}↓</span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
 

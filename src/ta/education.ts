@@ -869,4 +869,28 @@ export const FUNDAMENTALS_EDUCATION: Record<string, EducationEntry> = {
     what: 'Independent quantitative fair-value assessment comparing the current price against historical multiples and fundamentals.',
     howToRead: 'Labels stock as Undervalued, Fair Value, or Overvalued. Works alongside sell-side ratings as a quick sanity check.',
   },
+  divergences: {
+    title: 'Auto-Detected Divergences',
+    badge: 'Momentum',
+    what: 'Scans confirmed price swing highs/lows against RSI (14), OBV, and MACD Histogram to spot disagreements between price and momentum/volume.',
+    howToRead: 'Regular Bullish (price LL, ind HL) & Bearish (price HH, ind LH) warn of potential reversals. Hidden divergences often support trend continuation.',
+  },
+  squeezeReadiness: {
+    title: 'Breakout / Squeeze Readiness',
+    badge: 'Volatility',
+    what: 'Detects when Bollinger Bands (20, 2σ) contract inside Keltner Channels (20, 1.5 ATR) alongside BandWidth percentile and ADX regime.',
+    howToRead: 'Tight squeezes store energy for sharp moves once volatility expands. Combine firing direction with volume and nearby S/R distance.',
+  },
+  confluenceZones: {
+    title: 'Confluence Zones',
+    badge: 'Structure',
+    what: 'Price bands where 2 or more independent levels (S/R, Pivot Points, Volume Profile POC/VAH/VAL, EMA 20/SMA 50/200, Street Avg PT) cluster within 1.5%.',
+    howToRead: 'Multi-source zones tend to attract heavier institutional reactions than isolated single indicators.',
+  },
+  forwardEstimates: {
+    title: 'Forward Consensus Estimates',
+    badge: 'Estimates',
+    what: 'Sell-side analyst EPS and Revenue forecasts for the current/next quarter and fiscal year from Yahoo Finance earningsTrend.',
+    howToRead: 'Compare 30d/90d EPS trend revisions and Up/Down counts alongside headline valuation multiples to spot accelerating or deteriorating expectations.',
+  },
 };

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { createAuthMiddleware } from './server/authApi.mjs';
 import { createMarketDataMiddleware } from './server/marketApi.mjs';
 import { getBuildInfo } from './buildInfo.mjs';
 
@@ -15,9 +16,11 @@ export default defineConfig({
     {
       name: 'pulseta-market-api',
       configureServer(server) {
+        server.middlewares.use(createAuthMiddleware());
         server.middlewares.use(createMarketDataMiddleware());
       },
       configurePreviewServer(server) {
+        server.middlewares.use(createAuthMiddleware());
         server.middlewares.use(createMarketDataMiddleware());
       },
     },

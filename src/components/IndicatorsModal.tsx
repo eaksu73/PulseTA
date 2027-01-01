@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Layers, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Check, Layers, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import type { ActiveIndicator, IndicatorCategory, IndicatorDef } from '../types/market';
+import type { SavedLayout } from '../types/workspace';
 import { INDICATOR_MAP, INDICATOR_REGISTRY } from '../ta/registry';
 import { rankIndicators } from '../ta/search';
 import { getIndicatorEducation } from '../ta/education';
@@ -10,11 +11,15 @@ import { InfoTooltip } from './InfoTooltip';
 interface IndicatorsModalProps {
   open: boolean;
   active: ActiveIndicator[];
+  savedLayouts?: SavedLayout[];
   onClose: () => void;
   onAdd: (def: IndicatorDef) => void;
   onRemove: (uid: string) => void;
   onConfigure: (uid: string) => void;
   onApplyPreset: (preset: 'trend' | 'momentum' | 'volatility' | 'clear') => void;
+  onSaveLayout?: (name: string) => void;
+  onApplyLayout?: (layout: SavedLayout) => void;
+  onDeleteLayout?: (id: string) => void;
 }
 
 const CATEGORIES: { id: 'all' | IndicatorCategory; label: string }[] = [
@@ -28,16 +33,21 @@ const CATEGORIES: { id: 'all' | IndicatorCategory; label: string }[] = [
 export function IndicatorsModal({
   open,
   active,
+  savedLayouts = [],
   onClose,
   onAdd,
   onRemove,
   onConfigure,
   onApplyPreset,
+  onSaveLayout,
+  onApplyLayout,
+  onDeleteLayout,
 }: IndicatorsModalProps) {
   const { isMobile, isTouch } = useViewport();
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState<'all' | IndicatorCategory>('all');
   const [mobileSection, setMobileSection] = useState<'catalog' | 'active'>('catalog');
+  const [layoutName, setLayoutName] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -234,8 +244,8 @@ export function IndicatorsModal({
             </div>
           </div>
 
-          {/* Right: Active Indicators */}
-          <div className={`w-full md:w-[230px] shrink-0 border-t-0 md:border-l border-border bg-surface-2/40 flex-col flex-1 md:flex-none min-h-0 ${
+          {/* Right: Active Indicators & Saved Layouts */}
+          <div className={`w-full md:w-[250px] shrink-0 border-t-0 md:border-l border-border bg-surface-2/40 flex-col flex-1 md:flex-none min-h-0 ${
             isMobile && mobileSection !== 'active' ? 'hidden' : 'flex'
           }`}>
             <div className="flex items-center justify-between px-3 py-2.5 md:py-2 border-b border-border shrink-0">
@@ -302,6 +312,73 @@ export function IndicatorsModal({
                 })
               )}
             </div>
+
+            {onSaveLayout && (
+              <div className="border-t border-border p-2.5 space-y-2 shrink-0 bg-surface/60">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle flex items-center gap-1.5">
+                  <BookmarkPlus className="w-3 h-3 text-accent" />
+                  Saved Layouts ({savedLayouts.length})
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = layoutName.trim();
+                    if (!trimmed) return;
+                    onSaveLayout(trimmed);
+                    setLayoutName('');
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    maxLength={28}
+                    value={layoutName}
+                    onChange={(e) => setLayoutName(e.target.value)}
+                    placeholder="Save current setup…"
+                    className="flex-1 min-w-0 h-8 sm:h-7 px-2 rounded-md bg-surface-2 border border-border text-base sm:text-[11px] text-fg placeholder:text-fg-subtle outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!layoutName.trim()}
+                    className="h-8 sm:h-7 px-2 rounded-md bg-accent hover:bg-accent/90 text-white text-[11px] font-medium disabled:opacity-40 shrink-0"
+                  >
+                    Save
+                  </button>
+                </form>
+                {savedLayouts.length > 0 && (
+                  <div className="max-h-[110px] overflow-y-auto space-y-1">
+                    {savedLayouts.map((layout) => (
+                      <div
+                        key={layout.id}
+                        className="flex items-center justify-between gap-1 rounded-md bg-surface border border-border px-2 py-1 text-[11px]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onApplyLayout?.(layout)}
+                          className="min-w-0 flex-1 text-left font-medium text-fg hover:text-accent truncate"
+                          title={`Load "${layout.name}" (${layout.indicators.length} indicators, ${layout.chartType})`}
+                        >
+                          {layout.name}
+                          <span className="ml-1 text-[9px] font-mono text-fg-subtle">
+                            {layout.indicators.length}
+                          </span>
+                        </button>
+                        {onDeleteLayout && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLayout(layout.id)}
+                            aria-label={`Delete layout ${layout.name}`}
+                            className="p-0.5 text-fg-subtle hover:text-bear shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

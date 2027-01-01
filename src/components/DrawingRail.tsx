@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlignCenterHorizontal,
   ArrowUpRight,
@@ -51,6 +52,28 @@ export function DrawingRail({
   onClearAll,
   onClose,
 }: DrawingRailProps) {
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const t = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmClear]);
+
+  useEffect(() => {
+    if (drawingCount === 0 && confirmClear) setConfirmClear(false);
+  }, [drawingCount, confirmClear]);
+
+  const handleClearClick = () => {
+    if (drawingCount === 0) return;
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    onClearAll();
+  };
+
   if (orientation === 'horizontal') {
     return (
       <div
@@ -115,13 +138,17 @@ export function DrawingRail({
 
           <button
             type="button"
-            onClick={onClearAll}
+            onClick={handleClearClick}
             disabled={drawingCount === 0}
-            title="Clear all drawings"
-            aria-label="Clear all drawings"
-            className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-fg-muted hover:text-bear hover:bg-bear/10 disabled:opacity-30 transition-colors"
+            title={confirmClear ? 'Tap again to clear all drawings' : 'Clear all drawings'}
+            aria-label={confirmClear ? 'Confirm clear all drawings' : 'Clear all drawings'}
+            className={`h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors disabled:opacity-30 ${
+              confirmClear
+                ? 'px-2 bg-bear text-white text-[10px] font-semibold'
+                : 'w-9 text-fg-muted hover:text-bear hover:bg-bear/10'
+            }`}
           >
-            <Trash2 className="w-4 h-4" />
+            {confirmClear ? 'Confirm?' : <Trash2 className="w-4 h-4" />}
           </button>
         </HorizontalScrollStrip>
 
@@ -191,12 +218,17 @@ export function DrawingRail({
 
       <button
         type="button"
-        onClick={onClearAll}
+        onClick={handleClearClick}
         disabled={drawingCount === 0}
-        title="Clear all drawings"
-        className="w-8 h-8 rounded-lg flex items-center justify-center text-fg-muted hover:text-bear hover:bg-bear/10 disabled:opacity-30 transition-colors"
+        title={confirmClear ? 'Click again to confirm clearing all drawings' : 'Clear all drawings'}
+        aria-label={confirmClear ? 'Confirm clear all drawings' : 'Clear all drawings'}
+        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors disabled:opacity-30 ${
+          confirmClear
+            ? 'bg-bear text-white text-[9px] font-bold'
+            : 'text-fg-muted hover:text-bear hover:bg-bear/10'
+        }`}
       >
-        <Trash2 className="w-4 h-4" />
+        {confirmClear ? 'Sure?' : <Trash2 className="w-4 h-4" />}
       </button>
     </aside>
   );

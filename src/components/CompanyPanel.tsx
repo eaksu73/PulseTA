@@ -837,6 +837,81 @@ export function CompanyPanel({
             </div>
           )}
 
+          {/* Forward Consensus Estimates (earningsTrend) */}
+          {Array.isArray(fundamentals.forwardEstimates) && fundamentals.forwardEstimates.length > 0 && (
+            <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  <span>Forward Estimates</span>
+                  <InfoTooltip entry={FUNDAMENTALS_EDUCATION.forwardEstimates} trigger="icon" placement="left" />
+                </span>
+                <span className="text-[9px] font-mono text-fg-subtle">Consensus</span>
+              </div>
+              <div className="overflow-x-auto no-scrollbar">
+                <table className="w-full text-[10px] font-mono tabular-nums">
+                  <thead>
+                    <tr className="text-fg-subtle border-b border-border/70">
+                      <th className="text-left font-medium py-1 pr-1.5">Period</th>
+                      <th className="text-right font-medium py-1 px-1">EPS</th>
+                      <th className="text-right font-medium py-1 px-1">Growth</th>
+                      <th className="text-right font-medium py-1 px-1">Rev</th>
+                      <th className="text-right font-medium py-1 pl-1">30d Δ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fundamentals.forwardEstimates.map((fe) => {
+                      const rev30Delta =
+                        fe.epsTrendCurrent != null && fe.epsTrend30d != null
+                          ? fe.epsTrendCurrent - fe.epsTrend30d
+                          : null;
+                      const gPct = fe.growth != null ? fe.growth * 100 : null;
+                      return (
+                        <tr key={fe.period} className="border-b border-border/40 last:border-b-0">
+                          <td className="py-1.5 pr-1.5 text-fg font-sans font-medium whitespace-nowrap">
+                            {fe.periodLabel}
+                          </td>
+                          <td className="py-1.5 px-1 text-right text-fg whitespace-nowrap">
+                            {fe.epsAvg != null ? formatPrice(fe.epsAvg, 2) : '—'}
+                          </td>
+                          <td
+                            className={`py-1.5 px-1 text-right whitespace-nowrap ${
+                              gPct == null ? 'text-fg-subtle' : gPct >= 0 ? 'text-bull' : 'text-bear'
+                            }`}
+                          >
+                            {gPct != null ? formatPercent(gPct, 1) : '—'}
+                          </td>
+                          <td className="py-1.5 px-1 text-right text-fg-muted whitespace-nowrap">
+                            {formatCompactMoney(fe.revAvg, currency, 1)}
+                          </td>
+                          <td
+                            className={`py-1.5 pl-1 text-right whitespace-nowrap ${
+                              rev30Delta == null || Math.abs(rev30Delta) < 0.005
+                                ? 'text-fg-subtle'
+                                : rev30Delta > 0
+                                  ? 'text-bull'
+                                  : 'text-bear'
+                            }`}
+                          >
+                            {rev30Delta != null
+                              ? `${rev30Delta >= 0 ? '+' : ''}${rev30Delta.toFixed(2)}`
+                              : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenModal('income', { periodType: 'quarterly' })}
+                className="w-full py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[10px] font-semibold text-accent transition-colors"
+              >
+                Full Estimates &amp; Statements →
+              </button>
+            </div>
+          )}
+
           {/* Analyst Consensus & Price Target */}
           {analyst && (totalRatings > 0 || targetMean != null) && (
             <div className="rounded-xl bg-surface-2/50 border border-border p-3 space-y-2.5">

@@ -2,20 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  Bell,
   Check,
   Clock,
   Copy,
   ExternalLink,
+  KeyRound,
+  LogIn,
+  LogOut,
   Moon,
   PanelRight,
   RefreshCw,
+  Save,
   Search,
   Star,
   Sun,
   TrendingUp,
+  User,
   X,
 } from 'lucide-react';
 import type { QuoteMeta, SearchResult } from '../types/market';
+import type { AuthUser } from '../types/workspace';
 import { fetchTrendingSymbols, searchSymbols } from '../services/marketApi';
 import { currencySymbol, formatPercent, formatPrice, formatSignedPrice, formatVolume } from '../utils/format';
 
@@ -31,6 +38,18 @@ interface TopBarProps {
   sourceLabel?: string;
   isSampleSource?: boolean;
   loadingHistory?: boolean;
+  recentSearches?: string[];
+  onRecentSearchesChange?: (next: string[]) => void;
+  alertCount?: number;
+  triggeredAlertCount?: number;
+  onToggleAlerts?: (anchor: DOMRect | null) => void;
+  authAvailable?: boolean;
+  authUser?: AuthUser | null;
+  syncStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  onOpenAuth?: () => void;
+  onLogout?: () => void;
+  onSaveWorkspaceNow?: () => void;
+  onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>;
   onSelectSymbol: (symbol: string) => void;
   onToggleTheme: () => void;
   onToggleDrawer: () => void;
@@ -99,6 +118,18 @@ export function TopBar({
   sourceLabel,
   isSampleSource = false,
   loadingHistory = false,
+  recentSearches: controlledRecent,
+  onRecentSearchesChange,
+  alertCount = 0,
+  triggeredAlertCount = 0,
+  onToggleAlerts,
+  authAvailable = false,
+  authUser = null,
+  syncStatus = 'idle',
+  onOpenAuth,
+  onLogout,
+  onSaveWorkspaceNow,
+  onChangePassword,
   onSelectSymbol,
   onToggleTheme,
   onToggleDrawer,
@@ -109,16 +140,26 @@ export function TopBar({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
-  const [recentSearches, setRecentSearches] = useState<string[]>(readRecentSearches);
+  const [internalRecent, setInternalRecent] = useState<string[]>(readRecentSearches);
+  const recentSearches = controlledRecent ?? internalRecent;
   const [trendingSymbols, setTrendingSymbols] = useState<string[]>([]);
   const [loadingTrending, setLoadingTrending] = useState(false);
   const [buildInfoOpen, setBuildInfoOpen] = useState(false);
   const [buildInfoPos, setBuildInfoPos] = useState<{ top: number; left: number }>({ top: 56, left: 12 });
   const [copiedBuildInfo, setCopiedBuildInfo] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountPos, setAccountPos] = useState<{ top: number; right: number }>({ top: 56, right: 12 });
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const brandBtnRef = useRef<HTMLButtonElement | null>(null);
   const buildInfoRef = useRef<HTMLDivElement | null>(null);
+  const accountBtnRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const trendingFetchedRef = useRef(false);
 
@@ -141,6 +182,8 @@ export function TopBar({
         e.preventDefault();
         setSearchOpen(true);
         setTimeout(() => inputRef.current?.focus(), 0);
+      } else if (e.key === 'Escape' && accountOpen) {
+        setAccountOpen(false);
       } else if (e.key === 'Escape' && buildInfoOpen) {
         setBuildInfoOpen(false);
       } else if (e.key === 'Escape' && searchOpen) {
@@ -150,7 +193,7 @@ export function TopBar({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [searchOpen, buildInfoOpen]);
+  }, [searchOpen, buildInfoOpen, accountOpen]);
 
   // Close dropdown on outside click (pointerdown supports touch & mouse)
   useEffect(() => {
@@ -167,14 +210,29 @@ export function TopBar({
       ) {
         setBuildInfoOpen(false);
       }
+      if (
+        accountOpen &&
+        !accountBtnRef.current?.contains(target) &&
+        !accountMenuRef.current?.contains(target)
+      ) {
+        setAccountOpen(false);
+      }
     };
     const onResize = () => {
-      if (!buildInfoOpen || !brandBtnRef.current) return;
-      const r = brandBtnRef.current.getBoundingClientRect();
-      setBuildInfoPos({
-        top: r.bottom + 6,
-        left: Math.max(8, Math.min(r.left, window.innerWidth - 272)),
-      });
+      if (buildInfoOpen && brandBtnRef.current) {
+        const r = brandBtnRef.current.getBoundingClientRect();
+        setBuildInfoPos({
+          top: r.bottom + 6,
+          left: Math.max(8, Math.min(r.left, window.innerWidth - 272)),
+        });
+      }
+      if (accountOpen && accountBtnRef.current) {
+        const r = accountBtnRef.current.getBoundingClientRect();
+        setAccountPos({
+          top: r.bottom + 6,
+          right: Math.max(8, window.innerWidth - r.right),
+        });
+      }
     };
     document.addEventListener('pointerdown', onDocClick);
     window.addEventListener('resize', onResize);
@@ -182,7 +240,7 @@ export function TopBar({
       document.removeEventListener('pointerdown', onDocClick);
       window.removeEventListener('resize', onResize);
     };
-  }, [isMobile, buildInfoOpen]);
+  }, [isMobile, buildInfoOpen, accountOpen]);
 
   // Debounced symbol search
   useEffect(() => {
@@ -224,30 +282,30 @@ export function TopBar({
     };
   }, [searchOpen]);
 
+  const updateRecent = (next: string[]) => {
+    if (onRecentSearchesChange) {
+      onRecentSearchesChange(next);
+    } else {
+      setInternalRecent(next);
+      writeRecentSearches(next);
+    }
+  };
+
   const handlePick = (sym: string) => {
     const clean = sym.trim().toUpperCase();
     if (!clean) return;
-    setRecentSearches((prev) => {
-      const next = [clean, ...prev.filter((s) => s !== clean)].slice(0, MAX_RECENT_SEARCHES);
-      writeRecentSearches(next);
-      return next;
-    });
+    updateRecent([clean, ...recentSearches.filter((s) => s !== clean)].slice(0, MAX_RECENT_SEARCHES));
     setSearchOpen(false);
     setQuery('');
     onSelectSymbol(clean);
   };
 
   const handleRemoveRecent = (sym: string) => {
-    setRecentSearches((prev) => {
-      const next = prev.filter((s) => s !== sym);
-      writeRecentSearches(next);
-      return next;
-    });
+    updateRecent(recentSearches.filter((s) => s !== sym));
   };
 
   const handleClearRecent = () => {
-    setRecentSearches([]);
-    writeRecentSearches([]);
+    updateRecent([]);
   };
 
   const renderEmptySearchPanel = (mobileLayout: boolean) => {
@@ -523,6 +581,185 @@ export function TopBar({
       document.body,
     );
 
+  const toggleAccountMenu = () => {
+    if (!accountOpen && accountBtnRef.current) {
+      const r = accountBtnRef.current.getBoundingClientRect();
+      setAccountPos({
+        top: r.bottom + 6,
+        right: Math.max(8, window.innerWidth - r.right),
+      });
+    }
+    setPwMsg(null);
+    setAccountOpen((v) => !v);
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onChangePassword) return;
+    setPwMsg(null);
+    if (newPw.length < 6) {
+      setPwMsg({ ok: false, text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await onChangePassword(curPw, newPw);
+      setCurPw('');
+      setNewPw('');
+      setPwMsg({ ok: true, text: 'Password updated.' });
+    } catch (err) {
+      setPwMsg({ ok: false, text: err instanceof Error ? err.message : 'Failed to update password.' });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const syncLabel =
+    syncStatus === 'saving'
+      ? 'Saving…'
+      : syncStatus === 'saved'
+        ? 'Synced'
+        : syncStatus === 'error'
+          ? 'Sync error'
+          : 'Ready';
+
+  const accountPopoverBody = authUser && (
+    <div className="space-y-2.5">
+      <div className="flex items-start justify-between gap-2 pb-2 border-b border-border">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-full bg-accent/15 border border-accent/30 flex items-center justify-center text-accent font-semibold text-xs shrink-0 uppercase">
+            {(authUser.displayName || authUser.username).slice(0, 1)}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-fg truncate">{authUser.displayName}</div>
+            <div className="text-[10px] font-mono text-fg-subtle truncate">@{authUser.username}</div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAccountOpen(false)}
+          aria-label="Close account menu"
+          className="p-1 rounded-lg text-fg-subtle hover:text-fg hover:bg-surface-hover"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-fg-subtle">Workspace sync</span>
+        <span
+          className={`font-medium ${
+            syncStatus === 'error'
+              ? 'text-bear'
+              : syncStatus === 'saving'
+                ? 'text-warn'
+                : 'text-bull'
+          }`}
+        >
+          {syncLabel}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => onSaveWorkspaceNow?.()}
+          className="h-8 px-2 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[11px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <Save className="w-3 h-3 text-accent" />
+          Save now
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPwOpen((v) => !v);
+            setPwMsg(null);
+          }}
+          className="h-8 px-2 rounded-lg bg-surface-2 hover:bg-surface-hover border border-border text-[11px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <KeyRound className="w-3 h-3 text-fg-muted" />
+          Password
+        </button>
+      </div>
+
+      {pwOpen && (
+        <form onSubmit={handlePasswordSubmit} className="space-y-1.5 pt-2 border-t border-border">
+          <input
+            type="password"
+            value={curPw}
+            onChange={(e) => setCurPw(e.target.value)}
+            placeholder="Current password"
+            className="w-full h-8 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-xs text-fg outline-none focus:border-accent"
+          />
+          <input
+            type="password"
+            value={newPw}
+            onChange={(e) => setNewPw(e.target.value)}
+            placeholder="New password (min 6)"
+            className="w-full h-8 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-xs text-fg outline-none focus:border-accent"
+          />
+          {pwMsg && (
+            <div className={`text-[10px] ${pwMsg.ok ? 'text-bull' : 'text-bear'}`}>{pwMsg.text}</div>
+          )}
+          <button
+            type="submit"
+            disabled={pwBusy}
+            className="w-full h-8 rounded-lg bg-accent hover:bg-accent/90 text-white text-[11px] font-medium disabled:opacity-60"
+          >
+            {pwBusy ? 'Updating…' : 'Update password'}
+          </button>
+        </form>
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          setAccountOpen(false);
+          onLogout?.();
+        }}
+        className="w-full h-8 px-2.5 rounded-lg border border-border hover:border-bear/40 hover:bg-bear/10 text-[11px] font-medium text-fg-muted hover:text-bear flex items-center justify-center gap-1.5 transition-colors"
+      >
+        <LogOut className="w-3.5 h-3.5" />
+        Sign Out
+      </button>
+    </div>
+  );
+
+  const accountPopover =
+    accountOpen &&
+    authUser &&
+    createPortal(
+      isMobile ? (
+        <>
+          <div
+            className="fixed inset-0 z-[122] bg-black/45 backdrop-blur-[1px]"
+            onClick={() => setAccountOpen(false)}
+          />
+          <div
+            ref={accountMenuRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Account menu"
+            className="fixed inset-x-0 bottom-0 z-[123] rounded-t-2xl bg-surface border-t border-border-strong shadow-2xl p-4 pb-safe"
+          >
+            <div className="w-10 h-1 rounded-full bg-border-strong mx-auto mb-3" />
+            {accountPopoverBody}
+          </div>
+        </>
+      ) : (
+        <div
+          ref={accountMenuRef}
+          role="dialog"
+          aria-label="Account menu"
+          style={{ top: accountPos.top, right: accountPos.right }}
+          className="fixed z-[116] w-[260px] rounded-xl bg-surface border border-border-strong shadow-2xl p-3"
+        >
+          {accountPopoverBody}
+        </div>
+      ),
+      document.body,
+    );
+
   const mobileSearchOverlay =
     searchOpen &&
     isMobile &&
@@ -674,6 +911,50 @@ export function TopBar({
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-accent' : ''}`} />
             </button>
 
+            {onToggleAlerts && (
+              <button
+                type="button"
+                onClick={(e) => onToggleAlerts(e.currentTarget.getBoundingClientRect())}
+                className="relative h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors shrink-0"
+                title="Price & RSI alerts"
+                aria-label="Price and RSI alerts"
+              >
+                <Bell className="w-4 h-4" />
+                {(triggeredAlertCount > 0 || alertCount > 0) && (
+                  <span
+                    className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                      triggeredAlertCount > 0 ? 'bg-warn animate-pulse' : 'bg-accent'
+                    }`}
+                  />
+                )}
+              </button>
+            )}
+
+            {authAvailable && (
+              authUser ? (
+                <button
+                  ref={accountBtnRef}
+                  type="button"
+                  onClick={toggleAccountMenu}
+                  className="h-9 w-9 rounded-lg bg-accent-soft border border-accent/30 text-accent font-semibold text-xs flex items-center justify-center shrink-0 uppercase"
+                  title={`Signed in as ${authUser.displayName}`}
+                  aria-label="Account menu"
+                >
+                  {(authUser.displayName || authUser.username).slice(0, 1)}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth?.()}
+                  className="h-9 w-9 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors shrink-0"
+                  title="Sign in to sync workspace"
+                  aria-label="Sign in"
+                >
+                  <User className="w-4 h-4" />
+                </button>
+              )
+            )}
+
             <button
               type="button"
               onClick={onToggleTheme}
@@ -738,6 +1019,7 @@ export function TopBar({
         </header>
         {mobileSearchOverlay}
         {buildInfoPopover}
+        {accountPopover}
       </>
     );
   }
@@ -927,6 +1209,25 @@ export function TopBar({
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-accent' : ''}`} />
         </button>
 
+        {onToggleAlerts && (
+          <button
+            type="button"
+            onClick={(e) => onToggleAlerts(e.currentTarget.getBoundingClientRect())}
+            className="relative h-8 w-8 rounded-lg flex items-center justify-center hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors"
+            title="Price & RSI alerts"
+            aria-label="Price and RSI alerts"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {(triggeredAlertCount > 0 || alertCount > 0) && (
+              <span
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  triggeredAlertCount > 0 ? 'bg-warn animate-pulse' : 'bg-accent'
+                }`}
+              />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleTheme}
@@ -935,6 +1236,33 @@ export function TopBar({
         >
           {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
+
+        {authAvailable && (
+          authUser ? (
+            <button
+              ref={accountBtnRef}
+              type="button"
+              onClick={toggleAccountMenu}
+              className="h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium border border-accent/30 bg-accent-soft text-accent hover:bg-accent/20 transition-colors"
+              title={`Workspace signed in as ${authUser.displayName} (${syncLabel})`}
+            >
+              <span className="w-4 h-4 rounded-full bg-accent/25 flex items-center justify-center text-[10px] font-bold uppercase">
+                {(authUser.displayName || authUser.username).slice(0, 1)}
+              </span>
+              <span className="hidden lg:inline max-w-[96px] truncate">{authUser.displayName}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenAuth?.()}
+              className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium border border-border hover:bg-surface-hover text-fg-muted hover:text-fg transition-colors"
+              title="Sign in to save your workspace per user"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Sign In</span>
+            </button>
+          )
+        )}
 
         <button
           type="button"
@@ -951,6 +1279,7 @@ export function TopBar({
         </button>
       </div>
       {buildInfoPopover}
+      {accountPopover}
     </header>
   );
 }

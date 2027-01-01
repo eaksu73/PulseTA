@@ -168,6 +168,51 @@ export interface DrawingObject {
   points: DrawingPoint[];
   color: string;
   lineWidth: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  label?: string;
+}
+
+export interface DivergenceSignal {
+  id: string;
+  indicator: 'RSI' | 'OBV' | 'MACD';
+  kind: 'regular' | 'hidden';
+  direction: 'bullish' | 'bearish';
+  startTime: number;
+  endTime: number;
+  startPrice: number;
+  endPrice: number;
+  startIndVal: number;
+  endIndVal: number;
+  strength: 'strong' | 'moderate';
+  summary: string;
+}
+
+export interface SqueezeReadiness {
+  status: 'squeeze-firing' | 'squeeze-active' | 'coiling' | 'trending' | 'neutral';
+  label: string;
+  squeezeActive: boolean;
+  squeezeBars: number;
+  firedDirection: 'up' | 'down' | null;
+  percentB: number | null;
+  bandWidthPct: number | null;
+  bandWidthPercentile: number | null;
+  adx: number | null;
+  plusDi: number | null;
+  minusDi: number | null;
+  distToResPct: number | null;
+  distToSupPct: number | null;
+  nearestResPrice: number | null;
+  nearestSupPrice: number | null;
+}
+
+export interface ConfluenceZone {
+  id: string;
+  priceLow: number;
+  priceHigh: number;
+  midPrice: number;
+  side: 'above' | 'below' | 'at';
+  distancePct: number;
+  sources: string[];
 }
 
 export interface PatternMatch {
@@ -467,6 +512,33 @@ export interface EarningsEvent {
   revenueEstimate?: number | null;
 }
 
+export interface ForwardEstimatePeriod {
+  period: string; // '0q' | '+1q' | '0y' | '+1y'
+  periodLabel: string; // 'Curr Q' | 'Next Q' | 'Curr FY' | 'Next FY'
+  endDate: string | null;
+  growth: number | null;
+  epsAvg: number | null;
+  epsLow: number | null;
+  epsHigh: number | null;
+  epsYearAgo: number | null;
+  epsAnalysts: number | null;
+  epsTrendCurrent: number | null;
+  epsTrend7d: number | null;
+  epsTrend30d: number | null;
+  epsTrend60d: number | null;
+  epsTrend90d: number | null;
+  epsRevisionsUp7d: number | null;
+  epsRevisionsUp30d: number | null;
+  epsRevisionsDown7d: number | null;
+  epsRevisionsDown30d: number | null;
+  revAvg: number | null;
+  revLow: number | null;
+  revHigh: number | null;
+  revYearAgo: number | null;
+  revGrowth: number | null;
+  revAnalysts: number | null;
+}
+
 export interface FundamentalsPayload {
   symbol: string;
   source: string;
@@ -478,5 +550,6 @@ export interface FundamentalsPayload {
   metrics: KeyMetrics;
   analyst: AnalystConsensus | null;
   earningsEvents: EarningsEvent[];
+  forwardEstimates?: ForwardEstimatePeriod[];
   statements: FinancialStatements;
 }

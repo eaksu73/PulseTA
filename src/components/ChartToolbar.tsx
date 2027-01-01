@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   PenTool,
   RotateCcw,
+  Share2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -52,6 +53,8 @@ interface ChartToolbarProps {
   onToggleDrawTools?: () => void;
   onSetCompare: (symbol: string | null) => void;
   onToggleCompareNormalized?: () => void;
+  onShareWorkspace?: () => void;
+  shareCopied?: boolean;
   onExportCsv: () => void;
   onResetView: () => void;
 }
@@ -126,6 +129,8 @@ export function ChartToolbar({
   onToggleDrawTools,
   onSetCompare,
   onToggleCompareNormalized,
+  onShareWorkspace,
+  shareCopied = false,
   onExportCsv,
   onResetView,
 }: ChartToolbarProps) {
@@ -301,6 +306,22 @@ export function ChartToolbar({
       >
         <RotateCcw className="w-3.5 h-3.5" />
       </button>
+      {onShareWorkspace && (
+        <button
+          type="button"
+          onClick={onShareWorkspace}
+          className={`h-7 px-1.5 rounded-lg flex items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+            shareCopied
+              ? 'bg-bull/15 text-bull'
+              : 'text-fg-muted hover:text-fg hover:bg-surface-hover'
+          }`}
+          title="Copy shareable link to this chart setup"
+          aria-label="Share chart setup link"
+        >
+          {shareCopied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+          {shareCopied && <span>Copied</span>}
+        </button>
+      )}
       <button
         type="button"
         onClick={onExportCsv}
@@ -743,6 +764,24 @@ export function ChartToolbar({
                   <RotateCcw className="w-4 h-4 text-fg-muted" />
                   <span>Fit Chart to View</span>
                 </button>
+
+                {onShareWorkspace && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onShareWorkspace();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full min-h-[46px] px-3 rounded-xl flex items-center gap-2.5 text-sm font-medium text-fg hover:bg-surface-hover text-left transition-colors"
+                  >
+                    {shareCopied ? (
+                      <Check className="w-4 h-4 text-bull" />
+                    ) : (
+                      <Share2 className="w-4 h-4 text-fg-muted" />
+                    )}
+                    <span>{shareCopied ? 'Link Copied!' : 'Share Chart Setup'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

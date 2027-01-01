@@ -1,5 +1,7 @@
 import type {
   Bar,
+  ConfluenceZone,
+  DivergenceSignal,
   PeriodPerformance,
   PivotLevels,
   PivotMethod,
@@ -7,6 +9,7 @@ import type {
   RiskStats,
   SignalAction,
   SignalItem,
+  SqueezeReadiness,
   SupportResistanceLevel,
   TechnicalSummary,
   VolumeProfileBucket,
@@ -21,6 +24,7 @@ import {
   lowest,
   rma,
   sma,
+  stdev,
   vwma,
 } from './math';
 
@@ -82,6 +86,37 @@ export function resampleBarsToWeekly(dailyBars: Bar[]): Bar[] {
     }
   }
   keys.sort((a, b) => a - b);
+  return keys.map((k) => buckets.get(k)!);
+}
+
+export function resampleBarsToMonthly(dailyBars: Bar[]): Bar[] {
+  if (!dailyBars.length) return [];
+  const buckets = new Map<string, Bar>();
+  const keys: string[] = [];
+  for (const b of dailyBars) {
+    const d = new Date(b.time * 1000);
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        adjClose: b.adjClose,
+        volume: b.volume,
+      });
+      keys.push(key);
+    } else {
+      existing.high = Math.max(existing.high, b.high);
+      existing.low = Math.min(existing.low, b.low);
+      existing.close = b.close;
+      existing.adjClose = b.adjClose;
+      existing.volume += b.volume;
+    }
+  }
+  keys.sort();
   return keys.map((k) => buckets.get(k)!);
 }
 
@@ -855,4 +890,475 @@ export function computeVolumeProfile(bars: Bar[], numBins = 28): VolumeProfileBu
   }
 
   return buckets;
+}
+
+function findPivotIndices(
+  bars: Bar[],
+  mode: 'high' | 'low',
+  left = 4,
+  right = 3,
+  minIdx = 0,
+): number[] {
+  const out: number[] = [];
+  const start = Math.max(left, minIdx);
+  const end = bars.length - 1 - right;
+  for (let i = start; i <= end; i++) {
+    const val = mode === 'high' ? bars[i].high : bars[i].low;
+    let isPivot = true;
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue;
+      const cmp = mode === 'high' ? bars[j].high : bars[j].low;
+      if (mode === 'high' ? cmp > val : cmp < val) {
+        isPivot = false;
+        break;
+      }
+    }
+    if (isPivot) out.push(i);
+  }
+  return out;
+}
+
+function computeObvSeries(bars: Bar[]): number[] {
+  const out: number[] = new Array(bars.length).fill(0);
+  for (let i = 1; i < bars.length; i++) {
+    const v = Number.isFinite(bars[i].volume) ? bars[i].volume : 0;
+    if (bars[i].close > bars[i - 1].close) out[i] = out[i - 1] + v;
+    else if (bars[i].close < bars[i - 1].close) out[i] = out[i - 1] - v;
+    else out[i] = out[i - 1];
+  }
+  return out;
+}
+
+export function detectDivergences(bars: Bar[]): DivergenceSignal[] {
+  if (bars.length < 35) return [];
+  const closes = bars.map((b) => b.close);
+  const rsi = computeRsi(closes, 14);
+  const obv = computeObvSeries(bars);
+  const macdHist = computeMacd(closes, 12, 26, 9).histogram;
+
+  const lookbackStart = Math.max(0, bars.length - 140);
+  const pivotLows = findPivotIndices(bars, 'low', 4, 3, lookbackStart);
+  const pivotHighs = findPivotIndices(bars, 'high', 4, 3, lookbackStart);
+
+  const indicators: {
+    key: DivergenceSignal['indicator'];
+    series: (number | null)[];
+    minDelta: (a: number, b: number) => boolean;
+    fmt: (v: number) => string;
+  }[] = [
+    {
+      key: 'RSI',
+      series: rsi,
+      minDelta: (a, b) => Math.abs(b - a) >= 2.0,
+      fmt: (v) => v.toFixed(1),
+    },
+    {
+      key: 'OBV',
+      series: obv,
+      minDelta: (a, b) => {
+        const scale = Math.max(1, Math.abs(a), Math.abs(b));
+        return Math.abs(b - a) / scale >= 0.02 || Math.abs(b - a) > 0;
+      },
+      fmt: (v) => {
+        const abs = Math.abs(v);
+        if (abs >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+        if (abs >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+        if (abs >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+        return v.toFixed(0);
+      },
+    },
+    {
+      key: 'MACD',
+      series: macdHist,
+      minDelta: (a, b) => Math.abs(b - a) > 0,
+      fmt: (v) => v.toFixed(3),
+    },
+  ];
+
+  const found: DivergenceSignal[] = [];
+
+  for (const ind of indicators) {
+    // Low pivots -> Regular Bullish (price LL, ind HL) & Hidden Bullish (price HL, ind LL)
+    for (let k = pivotLows.length - 1; k >= 1; k--) {
+      const i2 = pivotLows[k];
+      const v2 = ind.series[i2];
+      if (v2 == null || !Number.isFinite(v2)) continue;
+      for (let j = k - 1; j >= 0; j--) {
+        const i1 = pivotLows[j];
+        const span = i2 - i1;
+        if (span < 6) continue;
+        if (span > 90) break;
+        const v1 = ind.series[i1];
+        if (v1 == null || !Number.isFinite(v1)) continue;
+        const p1 = bars[i1].low;
+        const p2 = bars[i2].low;
+        if (!ind.minDelta(v1, v2)) continue;
+
+        if (p2 < p1 * 0.997 && v2 > v1) {
+          const strong =
+            (ind.key === 'RSI' && v2 - v1 >= 5) ||
+            (ind.key === 'MACD' && v1 < 0 && v2 > v1 * 0.5) ||
+            ind.key === 'OBV';
+          found.push({
+            id: `div_${ind.key}_reg_bull_${bars[i2].time}`,
+            indicator: ind.key,
+            kind: 'regular',
+            direction: 'bullish',
+            startTime: bars[i1].time,
+            endTime: bars[i2].time,
+            startPrice: p1,
+            endPrice: p2,
+            startIndVal: v1,
+            endIndVal: v2,
+            strength: strong ? 'strong' : 'moderate',
+            summary: `Lower low in price while ${ind.key} made a higher low (${ind.fmt(v1)} → ${ind.fmt(v2)})`,
+          });
+          break;
+        }
+        if (p2 > p1 * 1.003 && v2 < v1) {
+          found.push({
+            id: `div_${ind.key}_hid_bull_${bars[i2].time}`,
+            indicator: ind.key,
+            kind: 'hidden',
+            direction: 'bullish',
+            startTime: bars[i1].time,
+            endTime: bars[i2].time,
+            startPrice: p1,
+            endPrice: p2,
+            startIndVal: v1,
+            endIndVal: v2,
+            strength: 'moderate',
+            summary: `Higher low in price with lower ${ind.key} low (${ind.fmt(v1)} → ${ind.fmt(v2)})`,
+          });
+          break;
+        }
+      }
+    }
+
+    // High pivots -> Regular Bearish (price HH, ind LH) & Hidden Bearish (price LH, ind HH)
+    for (let k = pivotHighs.length - 1; k >= 1; k--) {
+      const i2 = pivotHighs[k];
+      const v2 = ind.series[i2];
+      if (v2 == null || !Number.isFinite(v2)) continue;
+      for (let j = k - 1; j >= 0; j--) {
+        const i1 = pivotHighs[j];
+        const span = i2 - i1;
+        if (span < 6) continue;
+        if (span > 90) break;
+        const v1 = ind.series[i1];
+        if (v1 == null || !Number.isFinite(v1)) continue;
+        const p1 = bars[i1].high;
+        const p2 = bars[i2].high;
+        if (!ind.minDelta(v1, v2)) continue;
+
+        if (p2 > p1 * 1.003 && v2 < v1) {
+          const strong =
+            (ind.key === 'RSI' && v1 - v2 >= 5) ||
+            (ind.key === 'MACD' && v1 > 0 && v2 < v1 * 0.5) ||
+            ind.key === 'OBV';
+          found.push({
+            id: `div_${ind.key}_reg_bear_${bars[i2].time}`,
+            indicator: ind.key,
+            kind: 'regular',
+            direction: 'bearish',
+            startTime: bars[i1].time,
+            endTime: bars[i2].time,
+            startPrice: p1,
+            endPrice: p2,
+            startIndVal: v1,
+            endIndVal: v2,
+            strength: strong ? 'strong' : 'moderate',
+            summary: `Higher high in price while ${ind.key} made a lower high (${ind.fmt(v1)} → ${ind.fmt(v2)})`,
+          });
+          break;
+        }
+        if (p2 < p1 * 0.997 && v2 > v1) {
+          found.push({
+            id: `div_${ind.key}_hid_bear_${bars[i2].time}`,
+            indicator: ind.key,
+            kind: 'hidden',
+            direction: 'bearish',
+            startTime: bars[i1].time,
+            endTime: bars[i2].time,
+            startPrice: p1,
+            endPrice: p2,
+            startIndVal: v1,
+            endIndVal: v2,
+            strength: 'moderate',
+            summary: `Lower high in price with higher ${ind.key} high (${ind.fmt(v1)} → ${ind.fmt(v2)})`,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // Deduplicate keeping the most recent per (indicator, direction)
+  found.sort((a, b) => {
+    if (b.endTime !== a.endTime) return b.endTime - a.endTime;
+    if (a.kind !== b.kind) return a.kind === 'regular' ? -1 : 1;
+    return 0;
+  });
+
+  const bestByKey = new Map<string, DivergenceSignal>();
+  for (const sig of found) {
+    const key = `${sig.indicator}:${sig.direction}`;
+    if (!bestByKey.has(key)) bestByKey.set(key, sig);
+  }
+  return Array.from(bestByKey.values())
+    .sort((a, b) => b.endTime - a.endTime)
+    .slice(0, 6);
+}
+
+function computeAdx14(bars: Bar[], period = 14): { adx: number | null; plusDi: number | null; minusDi: number | null } {
+  if (bars.length < period + 2) return { adx: null, plusDi: null, minusDi: null };
+  const plusDm: (number | null)[] = new Array(bars.length).fill(null);
+  const minusDm: (number | null)[] = new Array(bars.length).fill(null);
+  const trArr: (number | null)[] = new Array(bars.length).fill(null);
+  for (let i = 1; i < bars.length; i++) {
+    const up = bars[i].high - bars[i - 1].high;
+    const down = bars[i - 1].low - bars[i].low;
+    plusDm[i] = up > down && up > 0 ? up : 0;
+    minusDm[i] = down > up && down > 0 ? down : 0;
+    trArr[i] = Math.max(
+      bars[i].high - bars[i].low,
+      Math.abs(bars[i].high - bars[i - 1].close),
+      Math.abs(bars[i].low - bars[i - 1].close),
+    );
+  }
+  const sPlus = rma(plusDm, period);
+  const sMinus = rma(minusDm, period);
+  const sTr = rma(trArr, period);
+  const dx: (number | null)[] = bars.map((_, i) => {
+    const tr = sTr[i];
+    if (tr == null || tr <= 0 || sPlus[i] == null || sMinus[i] == null) return null;
+    const pDi = (100 * sPlus[i]!) / tr;
+    const mDi = (100 * sMinus[i]!) / tr;
+    const sum = pDi + mDi;
+    return sum > 0 ? (100 * Math.abs(pDi - mDi)) / sum : 0;
+  });
+  const adxArr = rma(dx, period);
+  const last = bars.length - 1;
+  const lastTr = sTr[last];
+  const plusDi = lastTr && lastTr > 0 && sPlus[last] != null ? (100 * sPlus[last]!) / lastTr : null;
+  const minusDi = lastTr && lastTr > 0 && sMinus[last] != null ? (100 * sMinus[last]!) / lastTr : null;
+  return { adx: adxArr[last] ?? null, plusDi, minusDi };
+}
+
+export function computeSqueezeReadiness(
+  bars: Bar[],
+  srLevels: SupportResistanceLevel[] = [],
+): SqueezeReadiness | null {
+  if (bars.length < 25) return null;
+  const closes = bars.map((b) => b.close);
+  const bbMid = sma(closes, 20);
+  const bbSd = stdev(closes, 20);
+  const kcMid = ema(closes, 20);
+  const kcAtr = atr(bars, 20);
+
+  const sqFlags: (boolean | null)[] = new Array(bars.length).fill(null);
+  const bwArr: (number | null)[] = new Array(bars.length).fill(null);
+
+  for (let i = 0; i < bars.length; i++) {
+    const bm = bbMid[i];
+    const sd = bbSd[i];
+    const km = kcMid[i];
+    const ka = kcAtr[i];
+    if (bm != null && sd != null && bm > 0) {
+      const bbU = bm + 2 * sd;
+      const bbL = bm - 2 * sd;
+      bwArr[i] = ((bbU - bbL) / bm) * 100;
+      if (km != null && ka != null) {
+        const kcU = km + 1.5 * ka;
+        const kcL = km - 1.5 * ka;
+        sqFlags[i] = bbU < kcU && bbL > kcL;
+      }
+    }
+  }
+
+  const last = bars.length - 1;
+  const lastClose = closes[last];
+  const lastBm = bbMid[last];
+  const lastSd = bbSd[last];
+  const lastBw = bwArr[last];
+  const squeezeActive = sqFlags[last] === true;
+  const prevSqueeze = last > 0 && sqFlags[last - 1] === true;
+
+  let squeezeBars = 0;
+  for (let i = last; i >= 0; i--) {
+    if (sqFlags[i] === true) squeezeBars++;
+    else break;
+  }
+
+  let firedDirection: 'up' | 'down' | null = null;
+  if (!squeezeActive && prevSqueeze) {
+    firedDirection = lastBm != null && lastClose >= lastBm ? 'up' : 'down';
+  }
+
+  const percentB =
+    lastBm != null && lastSd != null && lastSd > 0
+      ? (lastClose - (lastBm - 2 * lastSd)) / (4 * lastSd)
+      : null;
+
+  // Percentile rank of current BandWidth over up to last 120 valid bars
+  const validBw = bwArr
+    .slice(Math.max(0, bars.length - 120))
+    .filter((v): v is number => v != null && Number.isFinite(v));
+  let bandWidthPercentile: number | null = null;
+  if (lastBw != null && validBw.length >= 10) {
+    const belowOrEq = validBw.filter((v) => v <= lastBw).length;
+    bandWidthPercentile = Math.round((belowOrEq / validBw.length) * 100);
+  }
+
+  const { adx, plusDi, minusDi } = computeAdx14(bars, 14);
+
+  let nearestResPrice: number | null = null;
+  let nearestSupPrice: number | null = null;
+  for (const lv of srLevels) {
+    if (lv.price > lastClose) {
+      if (nearestResPrice == null || lv.price < nearestResPrice) nearestResPrice = lv.price;
+    } else if (lv.price < lastClose) {
+      if (nearestSupPrice == null || lv.price > nearestSupPrice) nearestSupPrice = lv.price;
+    }
+  }
+  const distToResPct =
+    nearestResPrice != null && lastClose > 0 ? ((nearestResPrice - lastClose) / lastClose) * 100 : null;
+  const distToSupPct =
+    nearestSupPrice != null && lastClose > 0 ? ((lastClose - nearestSupPrice) / lastClose) * 100 : null;
+
+  let status: SqueezeReadiness['status'] = 'neutral';
+  let label = 'Range-Bound';
+  if (firedDirection) {
+    status = 'squeeze-firing';
+    label = firedDirection === 'up' ? 'Squeeze Firing ↑' : 'Squeeze Firing ↓';
+  } else if (squeezeActive) {
+    status = 'squeeze-active';
+    label = `Squeeze Active (${squeezeBars}b)`;
+  } else if (bandWidthPercentile != null && bandWidthPercentile <= 25) {
+    status = 'coiling';
+    label = `Coiling · Low Vol (${bandWidthPercentile}p)`;
+  } else if (adx != null && adx >= 25) {
+    status = 'trending';
+    label = `Trending (ADX ${adx.toFixed(0)})`;
+  }
+
+  return {
+    status,
+    label,
+    squeezeActive,
+    squeezeBars,
+    firedDirection,
+    percentB,
+    bandWidthPct: lastBw,
+    bandWidthPercentile,
+    adx,
+    plusDi,
+    minusDi,
+    distToResPct,
+    distToSupPct,
+    nearestResPrice,
+    nearestSupPrice,
+  };
+}
+
+export function detectConfluenceZones(params: {
+  currentPrice: number;
+  srLevels: SupportResistanceLevel[];
+  pivots: PivotLevels | null;
+  volumeProfile: VolumeProfileBucket[] | null;
+  bars: Bar[];
+  analystAvgTarget?: number | null;
+}): ConfluenceZone[] {
+  const { currentPrice, srLevels, pivots, volumeProfile, bars, analystAvgTarget } = params;
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return [];
+
+  const points: { price: number; label: string }[] = [];
+  for (const lv of srLevels) {
+    if (Number.isFinite(lv.price) && lv.price > 0) {
+      points.push({
+        price: lv.price,
+        label: `${lv.type === 'resistance' ? 'RES' : 'SUP'} ${lv.touches}X`,
+      });
+    }
+  }
+
+  if (pivots) {
+    points.push({ price: pivots.pivot, label: 'PP' });
+    const r1 = pivots.resistances.find((r) => r.label === 'R1');
+    const s1 = pivots.supports.find((s) => s.label === 'S1');
+    if (r1 && Number.isFinite(r1.value) && r1.value > 0) points.push({ price: r1.value, label: 'R1' });
+    if (s1 && s1.value != null && Number.isFinite(s1.value) && s1.value > 0) {
+      points.push({ price: s1.value, label: 'S1' });
+    }
+  }
+
+  if (volumeProfile && volumeProfile.length > 0) {
+    const poc = volumeProfile.find((b) => b.isPoc);
+    if (poc) points.push({ price: poc.priceMid, label: 'VP POC' });
+    const va = volumeProfile.filter((b) => b.inValueArea);
+    if (va.length > 0) {
+      const val = va[0].priceLow;
+      const vah = va[va.length - 1].priceHigh;
+      if (val > 0) points.push({ price: val, label: 'VP VAL' });
+      if (vah > 0) points.push({ price: vah, label: 'VP VAH' });
+    }
+  }
+
+  if (bars.length >= 20) {
+    const closes = bars.map((b) => b.close);
+    const e20 = lastVal(ema(closes, 20));
+    if (e20 != null && e20 > 0) points.push({ price: e20, label: 'EMA 20' });
+    if (bars.length >= 50) {
+      const s50 = lastVal(sma(closes, 50));
+      if (s50 != null && s50 > 0) points.push({ price: s50, label: 'SMA 50' });
+    }
+    if (bars.length >= 200) {
+      const s200 = lastVal(sma(closes, 200));
+      if (s200 != null && s200 > 0) points.push({ price: s200, label: 'SMA 200' });
+    }
+  }
+
+  if (analystAvgTarget != null && Number.isFinite(analystAvgTarget) && analystAvgTarget > 0) {
+    points.push({ price: analystAvgTarget, label: 'Street PT' });
+  }
+
+  if (points.length < 2) return [];
+  points.sort((a, b) => a.price - b.price);
+
+  const clusters: { prices: number[]; sources: string[] }[] = [];
+  for (const pt of points) {
+    const last = clusters[clusters.length - 1];
+    const anchor = last ? last.prices[0] : 0;
+    if (last && anchor > 0 && (pt.price - anchor) / anchor <= 0.015) {
+      last.prices.push(pt.price);
+      if (!last.sources.includes(pt.label)) last.sources.push(pt.label);
+    } else {
+      clusters.push({ prices: [pt.price], sources: [pt.label] });
+    }
+  }
+
+  return clusters
+    .filter((c) => c.sources.length >= 2)
+    .map((c, idx) => {
+      const priceLow = Math.min(...c.prices);
+      const priceHigh = Math.max(...c.prices);
+      const midPrice = c.prices.reduce((a, b) => a + b, 0) / c.prices.length;
+      const distancePct = ((midPrice - currentPrice) / currentPrice) * 100;
+      const side: ConfluenceZone['side'] =
+        Math.abs(distancePct) < 0.35 ? 'at' : distancePct > 0 ? 'above' : 'below';
+      return {
+        id: `conf_${idx}_${midPrice.toFixed(2)}`,
+        priceLow,
+        priceHigh,
+        midPrice,
+        side,
+        distancePct,
+        sources: c.sources,
+      };
+    })
+    .sort((a, b) => {
+      if (b.sources.length !== a.sources.length) return b.sources.length - a.sources.length;
+      return Math.abs(a.distancePct) - Math.abs(b.distancePct);
+    })
+    .slice(0, 4);
 }

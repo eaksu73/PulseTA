@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAuthMiddleware } from './authApi.mjs';
 import { createMarketDataMiddleware } from './marketApi.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,10 +21,17 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+const authMiddleware = createAuthMiddleware();
 const apiMiddleware = createMarketDataMiddleware();
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath.startsWith('/api/auth/') || urlPath === '/api/workspace') {
+    return authMiddleware(req, res, () => {
+      res.writeHead(404);
+      res.end('Not found');
+    });
+  }
   if (urlPath.startsWith('/api/')) {
     return apiMiddleware(req, res, () => {
       res.writeHead(404);
@@ -44,3 +52,10 @@ const server = http.createServer((req, res) => {
 server.listen(port, host, () => {
   console.log(`PulseTA server running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port} (bind: ${host})`);
 });
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    authMiddleware.close?.();
+    server.close(() => process.exit(0));
+  });
+}

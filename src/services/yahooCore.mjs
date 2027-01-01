@@ -1036,6 +1036,42 @@ export function normalizeYahooFundamentals({
 
   const earningsEvents = Array.from(earningsEventsMap.values()).sort((a, b) => a.date - b.date);
 
+  const FORWARD_PERIOD_LABELS = {
+    '0q': 'Curr Q',
+    '+1q': 'Next Q',
+    '0y': 'Curr FY',
+    '+1y': 'Next FY',
+  };
+  const forwardTrendRows = Array.isArray(qs?.earningsTrend?.trend) ? qs.earningsTrend.trend : [];
+  const forwardEstimates = forwardTrendRows
+    .filter((row) => row && typeof row.period === 'string' && FORWARD_PERIOD_LABELS[row.period])
+    .map((row) => ({
+      period: row.period,
+      periodLabel: FORWARD_PERIOD_LABELS[row.period],
+      endDate: cleanStr(row.endDate),
+      growth: rawNum(row.growth),
+      epsAvg: rawNum(row.earningsEstimate?.avg),
+      epsLow: rawNum(row.earningsEstimate?.low),
+      epsHigh: rawNum(row.earningsEstimate?.high),
+      epsYearAgo: rawNum(row.earningsEstimate?.yearAgoEps),
+      epsAnalysts: rawNum(row.earningsEstimate?.numberOfAnalysts),
+      epsTrendCurrent: rawNum(row.epsTrend?.current),
+      epsTrend7d: rawNum(row.epsTrend?.['7daysAgo']),
+      epsTrend30d: rawNum(row.epsTrend?.['30daysAgo']),
+      epsTrend60d: rawNum(row.epsTrend?.['60daysAgo']),
+      epsTrend90d: rawNum(row.epsTrend?.['90daysAgo']),
+      epsRevisionsUp7d: rawNum(row.epsRevisions?.upLast7days),
+      epsRevisionsUp30d: rawNum(row.epsRevisions?.upLast30days),
+      epsRevisionsDown7d: rawNum(row.epsRevisions?.downLast7Days ?? row.epsRevisions?.downLast7days),
+      epsRevisionsDown30d: rawNum(row.epsRevisions?.downLast30days),
+      revAvg: rawNum(row.revenueEstimate?.avg),
+      revLow: rawNum(row.revenueEstimate?.low),
+      revHigh: rawNum(row.revenueEstimate?.high),
+      revYearAgo: rawNum(row.revenueEstimate?.yearAgoRevenue),
+      revGrowth: rawNum(row.revenueEstimate?.growth),
+      revAnalysts: rawNum(row.revenueEstimate?.numberOfAnalysts),
+    }));
+
   const hasConsensusOrTargets =
     Boolean(fd) &&
     (rawNum(fd.targetMeanPrice) != null || recommendationKey != null || totalRatings > 0);
@@ -1073,6 +1109,7 @@ export function normalizeYahooFundamentals({
     metrics,
     analyst,
     earningsEvents,
+    forwardEstimates,
     statements: {
       currency,
       annual,

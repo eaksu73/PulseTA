@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import type {
   Bar,
+  DivergenceSignal,
   DrawingObject,
   DrawingPoint,
   DrawingTool,
@@ -27,6 +28,9 @@ interface DrawingOverlayProps {
   timeSelection: TimeRangeSelection | null;
   magnet: boolean;
   drawings: DrawingObject[];
+  selectedDrawingId?: string | null;
+  onSelectDrawing?: (id: string | null, anchor: { x: number; y: number } | null) => void;
+  plottedDivergences?: DivergenceSignal[];
   volumeProfile: VolumeProfileBucket[] | null;
   clouds?: CloudSeriesData[];
   priceScaleMode?: 'linear' | 'log';
@@ -89,6 +93,9 @@ export function DrawingOverlay({
   timeSelection,
   magnet,
   drawings,
+  selectedDrawingId = null,
+  onSelectDrawing,
+  plottedDivergences,
   volumeProfile,
   clouds,
   priceScaleMode = 'linear',
@@ -487,11 +494,20 @@ export function DrawingOverlay({
     const renderObject = (obj: DrawingObject, isDraft = false) => {
       const pts = obj.points;
       if (!pts.length) return;
+      const isSelected = !isDraft && selectedDrawingId === obj.id;
       ctx.save();
       ctx.strokeStyle = obj.color;
       ctx.fillStyle = obj.color;
-      ctx.lineWidth = obj.lineWidth || 1.75;
-      if (isDraft) ctx.setLineDash([4, 4]);
+      ctx.lineWidth = isSelected ? Math.max(2.25, (obj.lineWidth || 1.75) + 0.75) : obj.lineWidth || 1.75;
+      const dashForStyle =
+        isDraft
+          ? [4, 4]
+          : obj.lineStyle === 'dashed'
+            ? [6, 4]
+            : obj.lineStyle === 'dotted'
+              ? [2, 3]
+              : [];
+      ctx.setLineDash(dashForStyle);
 
       const textBg = theme === 'dark' ? 'rgba(11,14,20,0.88)' : 'rgba(255,255,255,0.92)';
 
@@ -665,21 +681,100 @@ export function DrawingOverlay({
         }
       }
 
+      // Optional custom label badge
+      if (!isDraft && obj.label && obj.label.trim()) {
+        const anchor =
+          obj.tool === 'horizontal'
+            ? (() => {
+                const y = series.priceToCoordinate(pts[0].price);
+                return y != null ? { x: 14, y: y - 10 } : null;
+              })()
+            : obj.tool === 'vertical'
+              ? (() => {
+                  const xy = pointToXY(pts[0]);
+                  return xy ? { x: xy.x + 6, y: 18 } : null;
+                })()
+              : (() => {
+                  const p1 = pointToXY(pts[0]);
+                  const p2 = pts.length >= 2 ? pointToXY(pts[1]) : null;
+                  if (p1 && p2) return { x: (p1.x + p2.x) / 2, y: Math.min(p1.y, p2.y) - 10 };
+                  return p1 ? { x: p1.x + 6, y: p1.y - 10 } : null;
+                })();
+        if (anchor) {
+          const txt = obj.label.trim();
+          ctx.setLineDash([]);
+          ctx.font = '600 10px Inter, system-ui, sans-serif';
+          const tw = ctx.measureText(txt).width + 10;
+          const bx = Math.max(4, Math.min(plotW - tw - 4, anchor.x - tw / 2));
+          const by = Math.max(4, Math.min(plotH - 20, anchor.y - 12));
+          ctx.fillStyle = theme === 'dark' ? 'rgba(17,22,32,0.9)' : 'rgba(255,255,255,0.94)';
+          ctx.strokeStyle = obj.color;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, tw, 16, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = obj.color;
+          ctx.fillText(txt, bx + 5, by + 11);
+        }
+      }
+
       // Draw anchor dots
       ctx.setLineDash([]);
       for (const p of pts) {
         const xy = pointToXY(p);
         if (!xy) continue;
-        ctx.fillStyle = theme === 'dark' ? '#0b0e14' : '#ffffff';
-        ctx.strokeStyle = obj.color;
-        ctx.lineWidth = 2;
+        ctx.fillStyle = isSelected ? obj.color : theme === 'dark' ? '#0b0e14' : '#ffffff';
+        ctx.strokeStyle = isSelected ? '#ffffff' : obj.color;
+        ctx.lineWidth = isSelected ? 2 : 2;
         ctx.beginPath();
-        ctx.arc(xy.x, xy.y, 3.5, 0, Math.PI * 2);
+        ctx.arc(xy.x, xy.y, isSelected ? 5 : 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
       ctx.restore();
     };
+
+    // Plotted auto-detected divergences
+    if (plottedDivergences && plottedDivergences.length > 0) {
+      for (const div of plottedDivergences) {
+        const p1 = pointToXY({ time: div.startTime, price: div.startPrice });
+        const p2 = pointToXY({ time: div.endTime, price: div.endPrice });
+        if (!p1 || !p2) continue;
+        const col = div.direction === 'bullish' ? '#22c55e' : '#ef4444';
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        for (const pt of [p1, p2]) {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const badge = `${div.indicator} ${div.direction === 'bullish' ? 'Bull' : 'Bear'}`;
+        ctx.font = '700 9px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(badge).width + 8;
+        const bx = Math.max(4, Math.min(plotW - tw - 4, p2.x - tw / 2));
+        const by = div.direction === 'bullish' ? Math.min(plotH - 18, p2.y + 6) : Math.max(4, p2.y - 20);
+        ctx.fillStyle = theme === 'dark' ? 'rgba(11,14,20,0.9)' : 'rgba(255,255,255,0.95)';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, 15, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.fillText(badge, bx + 4, by + 10.5);
+        ctx.restore();
+      }
+    }
 
     for (const d of drawings) renderObject(d, false);
 
@@ -733,7 +828,175 @@ export function DrawingOverlay({
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart, series, bars, drawings, draftPoints, hoverPoint, volumeProfile, clouds, priceScaleMode, interval, timeSelection, theme, priceHint, intraday, activeTool]);
+  }, [chart, series, bars, drawings, selectedDrawingId, plottedDivergences, draftPoints, hoverPoint, volumeProfile, clouds, priceScaleMode, interval, timeSelection, theme, priceHint, intraday, activeTool]);
+
+  // Passive click hit-testing on parent container so native chart pan/zoom/crosshair are untouched
+  useEffect(() => {
+    const parent = canvasRef.current?.parentElement;
+    if (!parent || !chart || !series || !onSelectDrawing) return;
+    if (activeTool !== 'cursor' || rangeSelectMode) return;
+
+    let downX = 0;
+    let downY = 0;
+    let downTime = 0;
+
+    const distToSegment = (
+      px: number,
+      py: number,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ): number => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-4) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      downX = e.clientX;
+      downY = e.clientY;
+      downTime = Date.now();
+    };
+
+    const onUp = (e: PointerEvent) => {
+      if (!isAlive()) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-drawing-popover]') || target?.closest('button')) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+      if (Date.now() - downTime > 500) return;
+
+      const rect = parent.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      let rightScaleWidth = 68;
+      let timeAxisHeight = 26;
+      try {
+        rightScaleWidth = chart.priceScale('right').width();
+        timeAxisHeight = chart.timeScale().height();
+      } catch {
+        return;
+      }
+      const plotW = Math.max(0, rect.width - rightScaleWidth);
+      const plotH = Math.max(0, rect.height - timeAxisHeight);
+      if (x < 0 || x > plotW || y < 0 || y > plotH) return;
+
+      const tol = e.pointerType === 'touch' ? 14 : 8;
+      let hitId: string | null = null;
+      for (let i = drawings.length - 1; i >= 0; i--) {
+        const d = drawings[i];
+        const pts = d.points;
+        if (!pts.length) continue;
+        if (d.tool === 'horizontal') {
+          const hy = series.priceToCoordinate(pts[0].price);
+          if (hy != null && Math.abs(y - hy) <= tol) {
+            hitId = d.id;
+            break;
+          }
+        } else if (d.tool === 'vertical') {
+          const xy = pointToXY(pts[0]);
+          if (xy && Math.abs(x - xy.x) <= tol) {
+            hitId = d.id;
+            break;
+          }
+        } else if (d.tool === 'trendline' && pts.length >= 2) {
+          const p1 = pointToXY(pts[0]);
+          const p2 = pointToXY(pts[1]);
+          if (p1 && p2 && distToSegment(x, y, p1.x, p1.y, p2.x, p2.y) <= tol) {
+            hitId = d.id;
+            break;
+          }
+        } else if (d.tool === 'ray' && pts.length >= 2) {
+          const p1 = pointToXY(pts[0]);
+          const p2 = pointToXY(pts[1]);
+          if (p1 && p2) {
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const len = Math.hypot(dx, dy);
+            const scale = len > 0.001 ? (plotW + plotH) / len : 1;
+            if (distToSegment(x, y, p1.x, p1.y, p1.x + dx * scale, p1.y + dy * scale) <= tol) {
+              hitId = d.id;
+              break;
+            }
+          }
+        } else if ((d.tool === 'rectangle' || d.tool === 'measure') && pts.length >= 2) {
+          const p1 = pointToXY(pts[0]);
+          const p2 = pointToXY(pts[1]);
+          if (p1 && p2) {
+            const minX = Math.min(p1.x, p2.x) - tol;
+            const maxX = Math.max(p1.x, p2.x) + tol;
+            const minY = Math.min(p1.y, p2.y) - tol;
+            const maxY = Math.max(p1.y, p2.y) + tol;
+            const onEdge =
+              distToSegment(x, y, p1.x, p1.y, p2.x, p1.y) <= tol ||
+              distToSegment(x, y, p1.x, p2.y, p2.x, p2.y) <= tol ||
+              distToSegment(x, y, p1.x, p1.y, p1.x, p2.y) <= tol ||
+              distToSegment(x, y, p2.x, p1.y, p2.x, p2.y) <= tol;
+            if (onEdge || (x >= minX && x <= maxX && y >= minY && y <= maxY)) {
+              hitId = d.id;
+              break;
+            }
+          }
+        } else if (d.tool === 'fibonacci' && pts.length >= 2) {
+          const p1 = pointToXY(pts[0]);
+          const p2 = pointToXY(pts[1]);
+          if (p1 && p2) {
+            const xStart = Math.min(p1.x, p2.x);
+            const xEnd = Math.max(p1.x, p2.x, plotW - 12);
+            const diff = pts[1].price - pts[0].price;
+            if (x >= xStart - tol && x <= xEnd + tol) {
+              for (const fl of FIB_LEVELS) {
+                const fy = series.priceToCoordinate(pts[1].price - diff * fl.level);
+                if (fy != null && Math.abs(y - fy) <= tol) {
+                  hitId = d.id;
+                  break;
+                }
+              }
+            }
+            if (hitId) break;
+          }
+        } else if (d.tool === 'channel' && pts.length >= 2) {
+          const p1 = pointToXY(pts[0]);
+          const p2 = pointToXY(pts[1]);
+          if (p1 && p2) {
+            if (distToSegment(x, y, p1.x, p1.y, p2.x, p2.y) <= tol) {
+              hitId = d.id;
+              break;
+            }
+            if (pts.length >= 3) {
+              const p3 = pointToXY(pts[2]);
+              if (p3) {
+                const t = Math.abs(p2.x - p1.x) > 0.001 ? (p3.x - p1.x) / (p2.x - p1.x) : 0;
+                const offsetY = p3.y - (p1.y + (p2.y - p1.y) * t);
+                if (distToSegment(x, y, p1.x, p1.y + offsetY, p2.x, p2.y + offsetY) <= tol) {
+                  hitId = d.id;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (hitId) {
+        onSelectDrawing(hitId, { x: e.clientX, y: e.clientY });
+      } else if (selectedDrawingId) {
+        onSelectDrawing(null, null);
+      }
+    };
+
+    parent.addEventListener('pointerdown', onDown);
+    parent.addEventListener('pointerup', onUp);
+    return () => {
+      parent.removeEventListener('pointerdown', onDown);
+      parent.removeEventListener('pointerup', onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chart, series, bars, drawings, activeTool, rangeSelectMode, selectedDrawingId, onSelectDrawing]);
 
   const commitDrawing = (pts: DrawingPoint[]) => {
     if (activeTool === 'cursor') return;

@@ -8,6 +8,8 @@ import {
 import { createPortal } from 'react-dom';
 import { Check, Trash2, X } from 'lucide-react';
 import type {
+  ConfluenceZone,
+  DivergenceSignal,
   FundamentalsPayload,
   MiniQuote,
   PatternMatch,
@@ -15,11 +17,13 @@ import type {
   QuoteMeta,
   RiskStats,
   SignalAction,
+  SqueezeReadiness,
   SupportResistanceLevel,
   TechnicalSummary,
 } from '../types/market';
 import { computePivotLevels } from '../ta/analysis';
 import {
+  FUNDAMENTALS_EDUCATION,
   SIGNALS_EDUCATION,
   STATS_EDUCATION,
   SUMMARY_SECTION_EDUCATION,
@@ -93,7 +97,7 @@ function writeDrawerPref(key: string, value: unknown): void {
 }
 
 interface MtfEntry {
-  tf: '15m' | '1h' | '1D' | '1W';
+  tf: '15m' | '1h' | '1D' | '1W' | '1M';
   summary: TechnicalSummary | null;
 }
 
@@ -101,6 +105,10 @@ interface AnalysisDrawerProps {
   open: boolean;
   mode?: 'docked' | 'overlay' | 'inline';
   isTouch?: boolean;
+  drawerWidthOverride?: number | null;
+  onDrawerWidthChange?: (width: number) => void;
+  textSizeOverride?: DrawerTextSize | null;
+  onTextSizeChange?: (size: DrawerTextSize) => void;
   activeTab?: AnalysisTabId;
   onTabChange?: (tab: AnalysisTabId) => void;
   companySubTab?: CompanySubTabId;
@@ -117,6 +125,11 @@ interface AnalysisDrawerProps {
   activeTimeframeLabel?: string;
   patterns: PatternMatch[];
   srLevels: SupportResistanceLevel[];
+  divergences?: DivergenceSignal[];
+  squeezeReadiness?: SqueezeReadiness | null;
+  confluenceZones?: ConfluenceZone[];
+  plotDivergencesOnChart?: boolean;
+  onTogglePlotDivergences?: () => void;
   stats: RiskStats | null;
   benchmarksLoading?: boolean;
   onLoadBenchmarks?: () => void;
@@ -236,6 +249,10 @@ export function AnalysisDrawer({
   open,
   mode = 'docked',
   isTouch = false,
+  drawerWidthOverride = null,
+  onDrawerWidthChange,
+  textSizeOverride = null,
+  onTextSizeChange,
   activeTab,
   onTabChange,
   companySubTab,
@@ -252,6 +269,11 @@ export function AnalysisDrawer({
   activeTimeframeLabel,
   patterns,
   srLevels,
+  divergences = [],
+  squeezeReadiness = null,
+  confluenceZones = [],
+  plotDivergencesOnChart = false,
+  onTogglePlotDivergences,
   stats,
   benchmarksLoading = false,
   onLoadBenchmarks,
@@ -289,6 +311,19 @@ export function AnalysisDrawer({
   const [drawerWidth, setDrawerWidth] = useState<number>(readStoredDrawerWidth);
   const [isResizing, setIsResizing] = useState(false);
   const [textSize, setTextSize] = useState<DrawerTextSize>(readStoredTextSize);
+
+  // Sync workspace overrides when signed in
+  useEffect(() => {
+    if (drawerWidthOverride != null && Number.isFinite(drawerWidthOverride)) {
+      setDrawerWidth(clampDrawerWidth(drawerWidthOverride));
+    }
+  }, [drawerWidthOverride]);
+
+  useEffect(() => {
+    if (textSizeOverride === 'compact' || textSizeOverride === 'comfortable' || textSizeOverride === 'large') {
+      setTextSize(textSizeOverride);
+    }
+  }, [textSizeOverride]);
   const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
   const [sizeMenuPos, setSizeMenuPos] = useState<{ top: number; left: number }>({ top: 48, left: 0 });
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -349,7 +384,11 @@ export function AnalysisDrawer({
 
   const handleSelectTextSize = (next: DrawerTextSize) => {
     setTextSize(next);
-    writeDrawerPref(DRAWER_TEXT_SIZE_KEY, next);
+    if (onTextSizeChange) {
+      onTextSizeChange(next);
+    } else {
+      writeDrawerPref(DRAWER_TEXT_SIZE_KEY, next);
+    }
     setSizeMenuOpen(false);
   };
 
@@ -366,7 +405,11 @@ export function AnalysisDrawer({
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
     setDrawerWidth((cur) => {
-      writeDrawerPref(DRAWER_WIDTH_KEY, cur);
+      if (onDrawerWidthChange) {
+        onDrawerWidthChange(cur);
+      } else {
+        writeDrawerPref(DRAWER_WIDTH_KEY, cur);
+      }
       return cur;
     });
   };
@@ -638,26 +681,26 @@ export function AnalysisDrawer({
                           </button>
                         )}
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-5 gap-1">
                       {mtfMatrix.map((m) => {
                         const r = m.summary?.rating;
                         const shortLabel =
                           r === 'Strong Buy'
-                            ? 'S. Buy'
+                            ? 'S.Buy'
                             : r === 'Strong Sell'
-                              ? 'S. Sell'
+                              ? 'S.Sell'
                               : r ?? '—';
                         const col = r ? ratingColor(r) : '#94a3b8';
                         return (
                           <div
                             key={m.tf}
-                            className="rounded-lg bg-surface/80 border border-border px-1.5 py-1.5 text-center"
+                            className="rounded-lg bg-surface/80 border border-border px-1 py-1.5 text-center min-w-0"
                           >
                             <div className="text-[9px] font-mono font-semibold text-fg-subtle">
                               {m.tf}
                             </div>
                             <div
-                              className="text-[10px] font-bold leading-tight mt-0.5 truncate"
+                              className="text-[9.5px] font-bold leading-tight mt-0.5 truncate"
                               style={{ color: col }}
                             >
                               {mtfLoading && (m.tf === '15m' || m.tf === '1h') && !m.summary
@@ -665,7 +708,7 @@ export function AnalysisDrawer({
                                 : shortLabel}
                             </div>
                             {m.summary && (
-                              <div className="text-[8.5px] font-mono text-fg-subtle mt-0.5 tabular-nums">
+                              <div className="text-[8px] font-mono text-fg-subtle mt-0.5 tabular-nums">
                                 <span className="text-bull">{m.summary.buyCount}</span>/
                                 {m.summary.neutralCount}/
                                 <span className="text-bear">{m.summary.sellCount}</span>
@@ -676,6 +719,48 @@ export function AnalysisDrawer({
                       })}
                     </div>
                   </div>
+                )}
+
+                {/* Setup Pulse (Squeeze / Divergences shortcut) */}
+                {(squeezeReadiness?.squeezeActive ||
+                  squeezeReadiness?.status === 'squeeze-firing' ||
+                  divergences.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('signals')}
+                    className="w-full rounded-xl bg-surface-2/60 hover:bg-surface-hover border border-border px-2.5 py-2 flex items-center justify-between gap-2 text-left transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="text-[9px] font-semibold uppercase tracking-wider text-fg-subtle">
+                        Setup
+                      </span>
+                      {(squeezeReadiness?.squeezeActive || squeezeReadiness?.status === 'squeeze-firing') && (
+                        <span
+                          className={`text-[9.5px] font-semibold px-1.5 py-0.5 rounded ${
+                            squeezeReadiness.status === 'squeeze-firing'
+                              ? squeezeReadiness.firedDirection === 'up'
+                                ? 'bg-bull/15 text-bull'
+                                : 'bg-bear/15 text-bear'
+                              : 'bg-warn/15 text-warn'
+                          }`}
+                        >
+                          {squeezeReadiness.label}
+                        </span>
+                      )}
+                      {divergences.length > 0 && (
+                        <span
+                          className={`text-[9.5px] font-semibold px-1.5 py-0.5 rounded ${
+                            divergences[0].direction === 'bullish'
+                              ? 'bg-bull/15 text-bull'
+                              : 'bg-bear/15 text-bear'
+                          }`}
+                        >
+                          {divergences.length} Div ({divergences[0].indicator})
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-semibold text-accent shrink-0">Signals →</span>
+                  </button>
                 )}
 
                 {/* Wall Street Analyst Sentiment Comparison (equities only) */}
@@ -949,6 +1034,193 @@ export function AnalysisDrawer({
 
         {tab === 'signals' && (
           <>
+            {/* Breakout / Squeeze Readiness */}
+            {squeezeReadiness && (
+              <div className="rounded-xl bg-surface-2/60 border border-border p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    <span>Squeeze Readiness</span>
+                    <InfoTooltip entry={FUNDAMENTALS_EDUCATION.squeezeReadiness} trigger="icon" placement="left" />
+                  </span>
+                  <span
+                    className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
+                      squeezeReadiness.status === 'squeeze-firing'
+                        ? squeezeReadiness.firedDirection === 'up'
+                          ? 'bg-bull/15 text-bull'
+                          : 'bg-bear/15 text-bear'
+                        : squeezeReadiness.status === 'squeeze-active'
+                          ? 'bg-warn/15 text-warn'
+                          : squeezeReadiness.status === 'coiling'
+                            ? 'bg-accent-soft text-accent'
+                            : 'bg-surface border border-border text-fg-muted'
+                    }`}
+                  >
+                    {squeezeReadiness.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="rounded-lg bg-surface/70 border border-border px-1.5 py-1">
+                    <div className="text-[8.5px] text-fg-subtle">BB %B</div>
+                    <div className="text-[11px] font-mono font-semibold tabular-nums text-fg">
+                      {squeezeReadiness.percentB != null ? squeezeReadiness.percentB.toFixed(2) : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-surface/70 border border-border px-1.5 py-1">
+                    <div className="text-[8.5px] text-fg-subtle">BW Pctile</div>
+                    <div className="text-[11px] font-mono font-semibold tabular-nums text-fg">
+                      {squeezeReadiness.bandWidthPercentile != null
+                        ? `${squeezeReadiness.bandWidthPercentile}%`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-surface/70 border border-border px-1.5 py-1">
+                    <div className="text-[8.5px] text-fg-subtle">ADX (14)</div>
+                    <div className="text-[11px] font-mono font-semibold tabular-nums text-fg">
+                      {squeezeReadiness.adx != null ? squeezeReadiness.adx.toFixed(1) : '—'}
+                    </div>
+                  </div>
+                </div>
+                {squeezeReadiness.bandWidthPercentile != null && (
+                  <div className="h-1.5 rounded-full bg-surface border border-border overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        squeezeReadiness.bandWidthPercentile <= 25
+                          ? 'bg-warn'
+                          : squeezeReadiness.bandWidthPercentile >= 75
+                            ? 'bg-bear'
+                            : 'bg-accent'
+                      }`}
+                      style={{ width: `${Math.max(4, Math.min(100, squeezeReadiness.bandWidthPercentile))}%` }}
+                    />
+                  </div>
+                )}
+                {(squeezeReadiness.distToResPct != null || squeezeReadiness.distToSupPct != null) && (
+                  <div className="flex items-center justify-between text-[9.5px] font-mono text-fg-subtle">
+                    <span className="text-bear">
+                      {squeezeReadiness.distToResPct != null
+                        ? `↑ RES +${squeezeReadiness.distToResPct.toFixed(1)}%`
+                        : 'No RES above'}
+                    </span>
+                    <span className="text-bull">
+                      {squeezeReadiness.distToSupPct != null
+                        ? `↓ SUP -${squeezeReadiness.distToSupPct.toFixed(1)}%`
+                        : 'No SUP below'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Auto-Detected Divergences */}
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                  <span>Divergences ({divergences.length})</span>
+                  <InfoTooltip entry={FUNDAMENTALS_EDUCATION.divergences} trigger="icon" placement="left" />
+                </span>
+                {onTogglePlotDivergences && divergences.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onTogglePlotDivergences}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 transition-colors ${
+                      plotDivergencesOnChart
+                        ? 'bg-accent-soft border-accent/40 text-accent'
+                        : 'bg-surface-2 border-border text-fg-subtle hover:text-fg'
+                    }`}
+                  >
+                    {plotDivergencesOnChart ? 'Plotted ✓' : 'Plot'}
+                  </button>
+                )}
+              </div>
+              {divergences.length === 0 ? (
+                <div className="text-[11px] text-fg-subtle py-1">
+                  No recent RSI, OBV, or MACD divergences detected.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {divergences.map((d) => {
+                    const isBull = d.direction === 'bullish';
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => onFocusPattern(d.endTime)}
+                        className="w-full text-left rounded-lg bg-surface-2/50 hover:bg-surface-hover border border-border px-2.5 py-1.5 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                isBull ? 'bg-bull/15 text-bull' : 'bg-bear/15 text-bear'
+                              }`}
+                            >
+                              {d.indicator} {isBull ? 'Bull' : 'Bear'}
+                            </span>
+                            <span className="text-[9px] font-medium text-fg-subtle capitalize">
+                              {d.kind}
+                            </span>
+                          </div>
+                          <span className="text-[9px] font-mono text-fg-subtle">
+                            {new Date(d.endTime * 1000).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-fg-muted mt-0.5 leading-snug">{d.summary}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Confluence Zones */}
+            {confluenceZones.length > 0 && (
+              <div>
+                <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-2">
+                  <span>Confluence Zones</span>
+                  <InfoTooltip entry={FUNDAMENTALS_EDUCATION.confluenceZones} trigger="icon" placement="left" />
+                </div>
+                <div className="space-y-1.5">
+                  {confluenceZones.map((cz) => (
+                    <div
+                      key={cz.id}
+                      className="rounded-lg bg-surface-2/50 border border-border px-2.5 py-1.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-mono font-semibold text-fg tabular-nums">
+                          {formatPrice(cz.midPrice, priceHint)}
+                        </span>
+                        <span
+                          className={`text-[9.5px] font-mono font-semibold ${
+                            cz.side === 'at'
+                              ? 'text-warn'
+                              : cz.side === 'above'
+                                ? 'text-bear'
+                                : 'text-bull'
+                          }`}
+                        >
+                          {cz.distancePct >= 0 ? '+' : ''}
+                          {cz.distancePct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {cz.sources.map((src) => (
+                          <span
+                            key={src}
+                            className="text-[9px] font-mono px-1 py-0 rounded bg-surface border border-border text-fg-muted"
+                          >
+                            {src}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Key Support & Resistance */}
             <div>
               <div className="flex items-center justify-between gap-2 mb-2">

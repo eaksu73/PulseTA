@@ -5,6 +5,9 @@ node_modules/
 dist/
 dist-single/
 
+# Local SQLite database / user workspaces
+data/
+
 # Logs
 *.log
 npm-debug.log*
